@@ -204,8 +204,16 @@ public final class SkyData {
         e.nextTarget = nextTime;
         e.countdownIsEnd = isEnd;
         long now = chinaNow().getTimeInMillis();
-        if (nextTime > 0) e.countdown = formatCountdown(nextTime - now, isEnd);
-        e.status = ongoing ? "进行中" : (nextTime > 0 ? "即将开始" : "");
+        if (nextTime > 0) {
+            long diff = nextTime - now;
+            e.countdown = formatCountdown(diff, isEnd);
+            if (ongoing) e.status = "进行中";
+            else if (diff > 0 && diff <= 2L * 3600 * 1000) e.status = "即将开始"; // like sky-tools.html statusOf
+            else e.status = "";
+        } else {
+            e.countdown = "";
+            e.status = ongoing ? "进行中" : "";
+        }
         return e;
     }
 
@@ -261,7 +269,9 @@ public final class SkyData {
             e.countdown = "剩余 " + formatCountdown(ts.currentEnd.getTimeInMillis() - now.getTimeInMillis(), false);
             out.add(e);
         } else {
-            out.add(mk("下一次复刻", "复刻先祖", "到达: " + fmtDT(ts.nextStart), ts.nextStart.getTimeInMillis(), false, false));
+            EventStatus ne = mk("下一次复刻", "复刻先祖", "到达: " + fmtDT(ts.nextStart), ts.nextStart.getTimeInMillis(), false, false);
+            ne.status = "未开始";
+            out.add(ne);
         }
 
         // Fireworks
@@ -291,24 +301,38 @@ public final class SkyData {
             out.add(mk("办公室太空站", "月度", (n.get(Calendar.MONTH) + 1) + "月" + next + "日 00:00:00 开始", n.getTimeInMillis(), false, false));
         }
 
-        // Weather (遇境 / 云巢) — informational, no countdown needed but keep status.
-        EventStatus w1 = new EventStatus(); w1.name = "遇境天气"; w1.category = "天气";
-        if (h >= 5 && h < 9) w1.desc = "早晨"; else if (h >= 9 && h < 10) w1.desc = "阴天";
-        else if (h >= 10 && h < 16) w1.desc = "白天"; else if (h >= 16 && h < 17) w1.desc = "阴天";
-        else if (h >= 17 && h < 21) w1.desc = "黄昏"; else w1.desc = "夜晚";
-        w1.status = ""; out.add(w1);
+        // Weather (遇境 / 云巢) — state + countdown to the next weather change (sky-tools.html).
+        String w1desc;
+        Calendar w1n = (Calendar) now.clone();
+        w1n.set(Calendar.MINUTE, 0); w1n.set(Calendar.SECOND, 0); w1n.set(Calendar.MILLISECOND, 0);
+        if (h >= 5 && h < 9) { w1desc = "早晨"; w1n.set(Calendar.HOUR_OF_DAY, 9); }
+        else if (h >= 9 && h < 10) { w1desc = "阴天"; w1n.set(Calendar.HOUR_OF_DAY, 10); }
+        else if (h >= 10 && h < 16) { w1desc = "白天"; w1n.set(Calendar.HOUR_OF_DAY, 16); }
+        else if (h >= 16 && h < 17) { w1desc = "阴天"; w1n.set(Calendar.HOUR_OF_DAY, 17); }
+        else if (h >= 17 && h < 21) { w1desc = "黄昏"; w1n.set(Calendar.HOUR_OF_DAY, 21); }
+        else { w1desc = "夜晚"; w1n.add(Calendar.DAY_OF_MONTH, 1); w1n.set(Calendar.HOUR_OF_DAY, 5); }
+        EventStatus w1 = mk("遇境天气", "天气", w1desc, w1n.getTimeInMillis(), false, true);
+        w1.status = "";
+        out.add(w1);
 
-        EventStatus w2 = new EventStatus(); w2.name = "云巢天气"; w2.category = "天气";
-        if (m < 10) w2.desc = "早晨"; else if (m < 15) w2.desc = "迷雾"; else if (m < 40) w2.desc = "白天";
-        else if (m < 50) w2.desc = "黄昏"; else w2.desc = "夜晚";
-        w2.status = ""; out.add(w2);
+        String w2desc;
+        Calendar w2n = (Calendar) now.clone();
+        if (m < 10) { w2desc = "早晨"; w2n.set(Calendar.MINUTE, 10); }
+        else if (m < 15) { w2desc = "迷雾"; w2n.set(Calendar.MINUTE, 15); }
+        else if (m < 40) { w2desc = "白天"; w2n.set(Calendar.MINUTE, 40); }
+        else if (m < 50) { w2desc = "黄昏"; w2n.set(Calendar.MINUTE, 50); }
+        else { w2desc = "夜晚"; w2n.add(Calendar.HOUR_OF_DAY, 1); w2n.set(Calendar.MINUTE, 0); }
+        w2n.set(Calendar.SECOND, 0); w2n.set(Calendar.MILLISECOND, 0);
+        EventStatus w2 = mk("云巢天气", "天气", w2desc, w2n.getTimeInMillis(), false, true);
+        w2.status = "";
+        out.add(w2);
 
         // Island sunset
         long ss = todayAt(now, 17, 30), se = todayAt(now, 20, 30);
         if (now.getTimeInMillis() >= ss && now.getTimeInMillis() < se)
             out.add(mk("圣岛日落", "每日", "日落中", se, true, true));
         else {
-            long ns = now.getTimeInMillis() > se ? todayAt(now, 17, 30) + 86400000L : ss;
+            long ns = now.getTimeInMillis() >= se ? todayAt(now, 17, 30) + 86400000L : ss;
             out.add(mk("圣岛日落", "每日", "17:30:00 开始", ns, false, false));
         }
 
@@ -374,8 +398,72 @@ public final class SkyData {
         StringBuilder sb = new StringBuilder();
         for (int i = 0; i < t.size(); i++) {
             if (i > 0) sb.append(" · ");
-            sb.append(t.get(i)).append(":00");
+            sb.append(t.get(i));
         }
         return sb.toString();
+    }
+
+    // ================================================================ 碎石降落倒计时
+    public static class FallStatus {
+        public boolean ongoing, ended;
+        public long startMs, endMs, nextStartMs;
+    }
+
+    /** Falling-stone status for the given day, matching sky-tools.html startCountdown(). */
+    public static FallStatus fallStatus(Calendar now) {
+        FallStatus s = new FallStatus();
+        if (!isSpecial(now)) { s.ended = true; return s; }
+        long nowMs = now.getTimeInMillis();
+        Calendar base = atMidnight(now);
+        List<String> times = fallTimes(now);
+        for (String t : times) {
+            String[] p = t.split(":");
+            int hh = Integer.parseInt(p[0]);
+            int mm = Integer.parseInt(p[1]);
+            Calendar st = (Calendar) base.clone();
+            st.set(Calendar.HOUR_OF_DAY, hh); st.set(Calendar.MINUTE, mm);
+            st.set(Calendar.SECOND, 0); st.set(Calendar.MILLISECOND, 0);
+            Calendar en = (Calendar) st.clone();
+            if (hh == 23) {
+                en.add(Calendar.DAY_OF_MONTH, 1);
+                en.set(Calendar.HOUR_OF_DAY, 0); en.set(Calendar.MINUTE, 0);
+            } else {
+                en.set(Calendar.HOUR_OF_DAY, hh + 1); en.set(Calendar.MINUTE, 0);
+            }
+            en.set(Calendar.SECOND, 0); en.set(Calendar.MILLISECOND, 0);
+            if (nowMs >= st.getTimeInMillis() && nowMs < en.getTimeInMillis()) {
+                s.ongoing = true;
+                s.startMs = st.getTimeInMillis();
+                s.endMs = en.getTimeInMillis();
+                return s;
+            }
+        }
+        for (String t : times) {
+            String[] p = t.split(":");
+            Calendar st = (Calendar) base.clone();
+            st.set(Calendar.HOUR_OF_DAY, Integer.parseInt(p[0]));
+            st.set(Calendar.MINUTE, Integer.parseInt(p[1]));
+            st.set(Calendar.SECOND, 0); st.set(Calendar.MILLISECOND, 0);
+            if (st.getTimeInMillis() > nowMs) { s.nextStartMs = st.getTimeInMillis(); return s; }
+        }
+        s.ended = true;
+        return s;
+    }
+
+    /** "正在坠落 · 剩余 MM:SS" / "距离下一场: ..." / "今日坠落已结束" as in sky-tools.html. */
+    public static String fallCountdownText(Calendar now) {
+        FallStatus s = fallStatus(now);
+        long nowMs = now.getTimeInMillis();
+        if (s.ongoing) {
+            long diff = s.endMs - nowMs;
+            long m = (diff % 3600000) / 60000, sec = (diff % 60000) / 1000;
+            return String.format(Locale.US, "正在坠落 · 剩余 %02d:%02d", m, sec);
+        }
+        if (s.ended || s.nextStartMs <= 0) return "今日坠落已结束";
+        long diff = s.nextStartMs - nowMs;
+        long hh = diff / 3600000, m = (diff % 3600000) / 60000, sec = (diff % 60000) / 1000;
+        if (hh > 0) return String.format(Locale.US, "距离下一场: %d小时%02d分钟", hh, m);
+        if (m > 0) return String.format(Locale.US, "距离下一场: %d分%02d秒", m, sec);
+        return String.format(Locale.US, "距离下一场: %d秒", sec);
     }
 }

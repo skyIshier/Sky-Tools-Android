@@ -89,6 +89,10 @@ public class OverlayService extends Service {
     private int tickCount = 0;
     private int calOffset = 0;
     private Calendar calSelected = null;
+    private TextView fallCountdownView;
+    private TextView miniFallView;
+    private long eventsNextBoundary = Long.MAX_VALUE;
+    private String eventsDayKey = "";
     private String wingsStatusText = "";
     private boolean wingsLoading = false;
     private String wingsHtmlCache = null;
@@ -121,6 +125,7 @@ public class OverlayService extends Service {
     // mini info card opened by a quick ball
     private View miniCard;
     private int miniGen = 0;
+    private Runnable miniTickRunnable;
     private WindowManager.LayoutParams miniCardParams;
     // temporary hide (screen capture)
     private boolean overlaysHidden = false;
@@ -822,6 +827,8 @@ public class OverlayService extends Service {
     private void refreshInner(boolean preserve) {
         if (contentHost == null) return;
         liveCountdowns.clear(); liveCountdownTargets.clear(); liveCountdownIsEnd.clear();
+        fallCountdownView = null;
+        if (!"calendar".equals(tab)) { eventsNextBoundary = Long.MAX_VALUE; eventsDayKey = ""; }
         int restoreY = -1;
         boolean tabChanged = !tab.equals(lastAnimatedTab);
         if (preserve && !tabChanged && contentHost.getChildCount() > 0 && contentHost.getChildAt(0) instanceof ScrollView)
@@ -869,6 +876,14 @@ public class OverlayService extends Service {
         if (homeClock != null) homeClock.setText(hms);
         if (homeDate != null) homeDate.setText("中国时间 · " + (now.get(Calendar.MONTH) + 1) + "月" + now.get(Calendar.DAY_OF_MONTH) + "日 星期" + SkyData.WEEKDAYS[now.get(Calendar.DAY_OF_WEEK) - 1]);
         long nowMs = now.getTimeInMillis();
+        if ("calendar".equals(tab) && !promptOpen && !calibrating
+                && (!SkyData.dateKey(now).equals(eventsDayKey)
+                    || (eventsNextBoundary != Long.MAX_VALUE && nowMs >= eventsNextBoundary))) {
+            refreshContent(); // event state flip: recompute status/desc/countdown
+            return;
+        }
+        if (fallCountdownView != null) fallCountdownView.setText(SkyData.fallCountdownText(now));
+        if (miniFallView != null) miniFallView.setText(SkyData.fallCountdownText(now));
         for (int i = 0; i < liveCountdowns.size(); i++) {
             TextView tv = liveCountdowns.get(i);
             if (tv == null) continue;
@@ -1087,14 +1102,20 @@ public class OverlayService extends Service {
         int year = base.get(Calendar.YEAR), mon = base.get(Calendar.MONTH);
 
         LinearLayout head = Ui.row(this);
-        ImageView prev = Icon.view(this, R.drawable.ic_chevron_left, 20, Ui.ink(this));
-        prev.setOnClickListener(v -> { calOffset--; lastAnimatedTab = null; refreshContent(); });
+        ImageView prev = Icon.view(this, R.drawable.ic_chevron_left, 22, Ui.ink(this));
+        prev.setLayoutParams(new LinearLayout.LayoutParams(Ui.dp(this, 40), Ui.dp(this, 40)));
+        prev.setPadding(Ui.dp(this, 10), Ui.dp(this, 10), Ui.dp(this, 10), Ui.dp(this, 10));
+        prev.setBackground(Ui.pressable(this, Ui.round(this, Ui.surface2(this), 12), 12));
+        prev.setOnClickListener(v -> { v.performHapticFeedback(android.view.HapticFeedbackConstants.VIRTUAL_KEY); calOffset--; lastAnimatedTab = null; refreshContent(); });
         head.addView(prev);
         TextView title = Ui.tv(this, year + "年 " + (mon + 1) + "月", 15, Ui.ink(this), Typeface.BOLD);
         title.setGravity(Gravity.CENTER);
         head.addView(title, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1));
-        ImageView next = Icon.view(this, R.drawable.ic_chevron_right, 20, Ui.ink(this));
-        next.setOnClickListener(v -> { calOffset++; lastAnimatedTab = null; refreshContent(); });
+        ImageView next = Icon.view(this, R.drawable.ic_chevron_right, 22, Ui.ink(this));
+        next.setLayoutParams(new LinearLayout.LayoutParams(Ui.dp(this, 40), Ui.dp(this, 40)));
+        next.setPadding(Ui.dp(this, 10), Ui.dp(this, 10), Ui.dp(this, 10), Ui.dp(this, 10));
+        next.setBackground(Ui.pressable(this, Ui.round(this, Ui.surface2(this), 12), 12));
+        next.setOnClickListener(v -> { v.performHapticFeedback(android.view.HapticFeedbackConstants.VIRTUAL_KEY); calOffset++; lastAnimatedTab = null; refreshContent(); });
         head.addView(next);
         col.addView(head);
         col.addView(Ui.vspace(this, 4));
@@ -1169,6 +1190,16 @@ public class OverlayService extends Service {
         if (!magic.isEmpty()) dc.addView(detailLine("免费魔法", magic));
         List<String> evs = SkyData.eventsForDate(sel);
         if (!evs.isEmpty()) dc.addView(detailLine("活动", join(evs, " · ")));
+        Calendar calNow = SkyData.chinaNow();
+        if (SkyData.isSpecial(sel) && SkyData.dateKey(sel).equals(SkyData.dateKey(calNow))) {
+            LinearLayout fr = Ui.row(this);
+            fr.setPadding(0, Ui.dp(this, 6), 0, Ui.dp(this, 1));
+            fr.addView(Icon.view(this, R.drawable.ic_clock, 13, Ui.blue(this)));
+            fr.addView(Ui.hspace(this, 5));
+            fallCountdownView = Ui.tv(this, SkyData.fallCountdownText(calNow), 11, Ui.blue(this), Typeface.BOLD);
+            fr.addView(fallCountdownView, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1));
+            dc.addView(fr);
+        }
         col.addView(dc);
         col.addView(Ui.vspace(this, 8));
 
@@ -1178,7 +1209,10 @@ public class OverlayService extends Service {
         eh.addView(Ui.tv(this, "活动倒计时", 12, Ui.ink2(this), Typeface.BOLD));
         col.addView(eh);
         col.addView(Ui.vspace(this, 4));
-        for (SkyData.EventStatus e : SkyData.buildEvents()) {
+        List<SkyData.EventStatus> eventList = SkyData.buildEvents();
+        eventsDayKey = SkyData.dateKey(calNow);
+        eventsNextBoundary = computeEventsBoundary(eventList, calNow.getTimeInMillis());
+        for (SkyData.EventStatus e : eventList) {
             LinearLayout row = Ui.row(this);
             row.setPadding(Ui.dp(this, 10), Ui.dp(this, 7), Ui.dp(this, 10), Ui.dp(this, 7));
             row.setBackground(Ui.round(this, Ui.withAlpha(Ui.surface2(this), settings.opacity), 12));
@@ -1255,6 +1289,20 @@ public class OverlayService extends Service {
         row.addView(kl);
         row.addView(Ui.tv(this, v == null ? "" : v, 12, Ui.ink(this), Typeface.BOLD), new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1));
         return row;
+    }
+
+    /** Earliest moment when any event's state/status can visibly change. */
+    private static long computeEventsBoundary(List<SkyData.EventStatus> list, long nowMs) {
+        long min = Long.MAX_VALUE;
+        for (SkyData.EventStatus e : list) {
+            if (e.nextTarget <= nowMs) continue;
+            min = Math.min(min, e.nextTarget);
+            if (!e.ongoing) {
+                long soon = e.nextTarget - 2L * 3600 * 1000;
+                if (soon > nowMs) min = Math.min(min, soon);
+            }
+        }
+        return min;
     }
 
     private String join(List<String> list, String sep) {
@@ -1983,6 +2031,14 @@ public class OverlayService extends Service {
             if (SkyData.isSpecial(now)) {
                 col.addView(miniLine("碎石", SkyData.stoneType(now) + " · " + SkyData.fallTimesDisplay(now)));
                 col.addView(miniLine("地图", SkyData.mapOf(now)));
+                LinearLayout fcRow = Ui.row(this);
+                fcRow.setPadding(0, Ui.dp(this, 3), 0, Ui.dp(this, 3));
+                TextView fkl = Ui.tv(this, "降落", 11, Ui.ink2(this));
+                fkl.setWidth(Ui.dp(this, 56));
+                fcRow.addView(fkl);
+                miniFallView = Ui.tv(this, SkyData.fallCountdownText(now), 12, Ui.blue(this), Typeface.BOLD);
+                fcRow.addView(miniFallView, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1));
+                col.addView(fcRow);
             } else {
                 col.addView(miniLine("碎石", "今日无碎石"));
             }
@@ -2010,6 +2066,16 @@ public class OverlayService extends Service {
         // auto-dismiss after 12s to never block the view for long
         final int gen = ++miniGen;
         handler.postDelayed(() -> { if (gen == miniGen) dismissMiniCard(); }, 12000);
+        // mini card can be shown while the panel is collapsed — tick its own clock
+        if (miniTickRunnable != null) handler.removeCallbacks(miniTickRunnable);
+        miniTickRunnable = new Runnable() {
+            @Override public void run() {
+                if (miniFallView == null) return;
+                updateLive();
+                if (miniFallView != null) handler.postDelayed(this, 1000);
+            }
+        };
+        handler.post(miniTickRunnable);
     }
 
     private LinearLayout miniLine(String k, String v) {
@@ -2024,6 +2090,8 @@ public class OverlayService extends Service {
 
     private void dismissMiniCard() {
         miniGen++;
+        if (miniTickRunnable != null) { handler.removeCallbacks(miniTickRunnable); miniTickRunnable = null; }
+        miniFallView = null;
         if (miniCard != null) {
             View m = miniCard; miniCard = null;
             m.animate().alpha(0f).scaleX(0.92f).scaleY(0.92f).setDuration(140)

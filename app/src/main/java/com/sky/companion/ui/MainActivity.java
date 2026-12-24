@@ -72,6 +72,9 @@ public class MainActivity extends Activity {
     private String lastStaggeredTab = null;
     private String overlayStateSig = "";
     private boolean resetScrollToTop = false;
+    private TextView fallCountdownView;
+    private long eventsNextBoundary = Long.MAX_VALUE;
+    private String eventsDayKey = "";
     private final rikka.shizuku.Shizuku.OnRequestPermissionResultListener shizukuPermListener =
             (requestCode, grantResult) -> {
                 if (grantResult == android.content.pm.PackageManager.PERMISSION_GRANTED) {
@@ -304,6 +307,8 @@ public class MainActivity extends Activity {
         currentTab = tab;
         updateNav();
         homeClock = null; homeDate = null;
+        fallCountdownView = null;
+        if (!"calendar".equals(tab)) { eventsNextBoundary = Long.MAX_VALUE; eventsDayKey = ""; }
         content.removeAllViews();
         View v;
         switch (tab) {
@@ -460,9 +465,17 @@ public class MainActivity extends Activity {
     private final Runnable miniClock = new Runnable() {
         @Override public void run() {
             Calendar c = SkyData.chinaNow();
+            long nowMs = c.getTimeInMillis();
             if (homeClock != null) homeClock.setText(SkyData.fmtTimeSec(c));
             if (homeDate != null) homeDate.setText("中国时间 · " + (c.get(Calendar.MONTH) + 1) + "月" + c.get(Calendar.DAY_OF_MONTH) + "日 星期" + SkyData.WEEKDAYS[c.get(Calendar.DAY_OF_WEEK) - 1] + " · Asia/Shanghai");
-            updateTaggedCountdowns(content, c.getTimeInMillis());
+            if ("calendar".equals(currentTab) && (!SkyData.dateKey(c).equals(eventsDayKey)
+                    || (eventsNextBoundary != Long.MAX_VALUE && nowMs >= eventsNextBoundary))) {
+                // an event flipped state (upcoming → ongoing / new round): rebuild so status + desc recompute
+                selectTab("calendar");
+            } else {
+                updateTaggedCountdowns(content, nowMs);
+                if (fallCountdownView != null) fallCountdownView.setText(SkyData.fallCountdownText(c));
+            }
             handler.postDelayed(this, 1000);
         }
     };
@@ -494,17 +507,19 @@ public class MainActivity extends Activity {
         int year = base.get(Calendar.YEAR), mon = base.get(Calendar.MONTH);
 
         LinearLayout mh = Ui.row(this);
-        ImageView prev = Icon.view(this, R.drawable.ic_chevron_left, 20, Ui.ink(this));
-        prev.setPadding(Ui.dp(this, 8), Ui.dp(this, 8), Ui.dp(this, 8), Ui.dp(this, 8));
-        prev.setBackground(Ui.pressable(this, Ui.round(this, android.graphics.Color.TRANSPARENT, 10), 10));
+        ImageView prev = Icon.view(this, R.drawable.ic_chevron_left, 26, Ui.ink(this));
+        prev.setLayoutParams(new LinearLayout.LayoutParams(Ui.dp(this, 46), Ui.dp(this, 46)));
+        prev.setPadding(Ui.dp(this, 12), Ui.dp(this, 12), Ui.dp(this, 12), Ui.dp(this, 12));
+        prev.setBackground(Ui.pressable(this, Ui.round(this, Ui.surface2(this), 14), 14));
         prev.setOnClickListener(v -> { v.performHapticFeedback(android.view.HapticFeedbackConstants.VIRTUAL_KEY); calOffset--; resetScrollToTop = true; selectTab("calendar"); });
         mh.addView(prev);
         TextView title = Ui.tv(this, year + "年 " + (mon + 1) + "月", 16, Ui.ink(this), Typeface.BOLD);
         title.setGravity(Gravity.CENTER);
         mh.addView(title, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1));
-        ImageView next = Icon.view(this, R.drawable.ic_chevron_right, 20, Ui.ink(this));
-        next.setPadding(Ui.dp(this, 8), Ui.dp(this, 8), Ui.dp(this, 8), Ui.dp(this, 8));
-        next.setBackground(Ui.pressable(this, Ui.round(this, android.graphics.Color.TRANSPARENT, 10), 10));
+        ImageView next = Icon.view(this, R.drawable.ic_chevron_right, 26, Ui.ink(this));
+        next.setLayoutParams(new LinearLayout.LayoutParams(Ui.dp(this, 46), Ui.dp(this, 46)));
+        next.setPadding(Ui.dp(this, 12), Ui.dp(this, 12), Ui.dp(this, 12), Ui.dp(this, 12));
+        next.setBackground(Ui.pressable(this, Ui.round(this, Ui.surface2(this), 14), 14));
         next.setOnClickListener(v -> { v.performHapticFeedback(android.view.HapticFeedbackConstants.VIRTUAL_KEY); calOffset++; resetScrollToTop = true; selectTab("calendar"); });
         mh.addView(next);
         col.addView(mh);
@@ -581,6 +596,16 @@ public class MainActivity extends Activity {
         if (!magic.isEmpty()) dc.addView(detailRow("免费魔法", magic));
         List<String> evs = SkyData.eventsForDate(sel);
         if (!evs.isEmpty()) dc.addView(detailRow("活动", join(evs, " · ")));
+        Calendar calNow = SkyData.chinaNow();
+        if (SkyData.isSpecial(sel) && SkyData.dateKey(sel).equals(SkyData.dateKey(calNow))) {
+            LinearLayout fr = Ui.row(this);
+            fr.setPadding(0, Ui.dp(this, 8), 0, Ui.dp(this, 2));
+            fr.addView(Icon.view(this, R.drawable.ic_clock, 15, Ui.blue(this)));
+            fr.addView(Ui.hspace(this, 6));
+            fallCountdownView = Ui.tv(this, SkyData.fallCountdownText(calNow), 13, Ui.blue(this), Typeface.BOLD);
+            fr.addView(fallCountdownView, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1));
+            dc.addView(fr);
+        }
         col.addView(dc);
         col.addView(Ui.vspace(this, 12));
 
@@ -588,7 +613,10 @@ public class MainActivity extends Activity {
         eh.addView(Ui.iconTextRow(this, R.drawable.ic_clock, "活动倒计时", Ui.ink2(this), 13));
         col.addView(eh);
         col.addView(Ui.vspace(this, 4));
-        for (SkyData.EventStatus e : SkyData.buildEvents()) {
+        List<SkyData.EventStatus> eventList = SkyData.buildEvents();
+        eventsDayKey = SkyData.dateKey(calNow);
+        eventsNextBoundary = computeEventsBoundary(eventList, calNow.getTimeInMillis());
+        for (SkyData.EventStatus e : eventList) {
             LinearLayout row = Ui.row(this);
             row.setPadding(Ui.dp(this, 12), Ui.dp(this, 8), Ui.dp(this, 12), Ui.dp(this, 8));
             row.setBackground(Ui.round(this, Ui.withAlpha(Ui.surface(this), settings.opacity), 13));
@@ -664,6 +692,20 @@ public class MainActivity extends Activity {
         row.addView(kl);
         row.addView(Ui.tv(this, v == null ? "" : v, 13, Ui.ink(this), Typeface.BOLD), new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1));
         return row;
+    }
+
+    /** Earliest moment when any event's state/status can visibly change. */
+    private static long computeEventsBoundary(List<SkyData.EventStatus> list, long nowMs) {
+        long min = Long.MAX_VALUE;
+        for (SkyData.EventStatus e : list) {
+            if (e.nextTarget <= nowMs) continue;
+            min = Math.min(min, e.nextTarget);
+            if (!e.ongoing) {
+                long soon = e.nextTarget - 2L * 3600 * 1000;
+                if (soon > nowMs) min = Math.min(min, soon);
+            }
+        }
+        return min;
     }
 
     private String join(List<String> list, String sep) {
