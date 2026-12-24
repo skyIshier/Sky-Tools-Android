@@ -1,0 +1,15 @@
+# Gradle / build
+.gradle/
+build/
+app/build/
+captures/
+.externalNativeBuild/
+.cxx/
+*.apk.idsig
+# Local config
+local.properties
+*.iml
+.idea/
+.DS_Store
+# Local build output folder (APKs are published via GitHub Releases)
+输出/

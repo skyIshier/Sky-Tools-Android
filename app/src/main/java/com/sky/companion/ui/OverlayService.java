@@ -1,0 +1,2887 @@
+// SPDX-License-Identifier: MIT
+// SkyTools - Sky: Children of the Light companion toolkit.
+// Copyright (c) 2025 SkyTools Contributors. See the LICENSE file at the repository root.
+
+package com.sky.companion.ui;
+
+import com.sky.companion.core.Prefs;
+import com.sky.companion.core.SkyData;
+import com.sky.companion.core.DailyTrigger;
+import com.sky.companion.core.WingsClient;
+import com.sky.companion.core.QrUtil;
+import com.sky.companion.core.HeightDecoder;
+import com.sky.companion.shizuku.SkyShizukuKeySender;
+import android.app.Notification;
+import android.app.NotificationChannel;
+import android.app.NotificationManager;
+import android.app.PendingIntent;
+import android.app.Service;
+import android.content.BroadcastReceiver;
+import android.content.Context;
+import android.content.Intent;
+import android.content.IntentFilter;
+import android.content.pm.ServiceInfo;
+import android.content.res.Configuration;
+import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
+import android.graphics.Color;
+import android.graphics.Typeface;
+import android.graphics.drawable.GradientDrawable;
+import android.os.Build;
+import android.os.Handler;
+import android.os.IBinder;
+import android.os.Looper;
+import android.text.InputType;
+import android.util.DisplayMetrics;
+import android.view.Gravity;
+import android.view.MotionEvent;
+import android.view.View;
+import android.view.ViewGroup;
+import android.view.WindowManager;
+import android.view.inputmethod.InputMethodManager;
+import android.widget.CheckBox;
+import android.widget.EditText;
+import android.widget.FrameLayout;
+import android.widget.ImageView;
+import android.widget.LinearLayout;
+import android.widget.ScrollView;
+import android.widget.TextView;
+import android.widget.Toast;
+
+import java.util.ArrayList;
+import java.util.Calendar;
+import java.util.List;
+import java.util.Locale;
+import com.sky.companion.R;
+
+/**
+ * Floating companion. Everything happens inside the overlay:
+ *  - home: China clock (to the second), one-tap daily-task action, 4 tasks, quick action buttons
+ *  - calendar: month grid with clear event icons + live event countdowns (to the second)
+ *  - tasks / notes / wings / height (screen capture or paste + 4 guide images)
+ *  - settings: permissions, appearance (theme/accent/opacity/bg image/ball icon), geometry, calibration
+ * Panel can be dragged (title area) and resized (bottom-right grip). Geometry is persisted.
+ */
+public class OverlayService extends Service {
+    public static final String ACTION_SHOW = "com.sky.companion.OVERLAY_SHOW";
+    public static final String ACTION_HIDE = "com.sky.companion.OVERLAY_HIDE";
+    private static final String CHANNEL_ID = "sky_overlay";
+    private static final int NOTIFY_ID = 4201;
+
+    private WindowManager wm;
+    private Prefs.Settings settings;
+    private View ballView, panelView;
+    private WindowManager.LayoutParams ballParams, panelParams;
+    private boolean expanded = false;
+    private final Handler handler = new Handler(Looper.getMainLooper());
+    private Runnable autoCollapseRunnable;
+    private float downX, downY;
+    private int startX, startY;
+    private boolean dragging = false;
+    private long downTime;
+    private String tab = "home";
+    private LinearLayout contentHost, tabBar;
+    private TextView panelClock, homeClock, homeDate;
+    private final List<TextView> liveCountdowns = new ArrayList<>();
+    private final List<Long> liveCountdownTargets = new ArrayList<>();
+    private final List<Boolean> liveCountdownIsEnd = new ArrayList<>();
+    private Runnable tickRunnable;
+    private int tickCount = 0;
+    private int calOffset = 0;
+    private Calendar calSelected = null;
+    private String wingsStatusText = "";
+    private boolean wingsLoading = false;
+    private String wingsHtmlCache = null;
+    private String heightStatusText = "识别屏幕二维码，或手动粘贴二维码内容。";
+    private HeightDecoder.Result heightResult = null;
+    private boolean heightScanning = false;
+    private View promptLayer, backdrop, calibrateLayer;
+    private boolean promptOpen = false;
+    private boolean calibrating = false;
+    private float calX, calY;
+    private BroadcastReceiver refreshReceiver, toastReceiver;
+    private int lastOrientation = -1;
+    private boolean rebuildPending = false;
+    private String lastQuickSig = null;
+    private int chromeSig = -1;
+    private int ballCurSize = -1;
+    private String ballSig = "";
+    private String lastAnimatedTab = null;
+    private final rikka.shizuku.Shizuku.OnRequestPermissionResultListener shizukuPermListener =
+            (requestCode, grantResult) -> {
+                if (grantResult == android.content.pm.PackageManager.PERMISSION_GRANTED) {
+                    toast("Shizuku 已授权");
+                    SkyShizukuKeySender.ensureService(this);
+                } else toast("Shizuku 授权被拒绝");
+            };
+    // quick floating balls (independent mini overlays, one tap = execute)
+    private final List<View> quickBallViews = new ArrayList<>();
+    private final List<WindowManager.LayoutParams> quickBallParams = new ArrayList<>();
+    private final List<String> quickBallIds = new ArrayList<>();
+    // mini info card opened by a quick ball
+    private View miniCard;
+    private int miniGen = 0;
+    private WindowManager.LayoutParams miniCardParams;
+    // temporary hide (screen capture)
+    private boolean overlaysHidden = false;
+    private boolean wasExpandedBeforeHide = false;
+
+    public static boolean isRunning = false;
+    /** runtime gate for the main ball; quick balls can run without it */
+    public static volatile boolean mainBallAllowed = true;
+    public static OverlayService instance;
+
+    public static boolean anyQuickFloating(Context c) {
+        for (Prefs.QuickAction q : Prefs.quickActions(c)) if (q.floating) return true;
+        return false;
+    }
+
+    @Override public void onCreate() {
+        super.onCreate();
+        instance = this; isRunning = true;
+        try {
+            Intent st = new Intent("com.sky.companion.OVERLAY_STATE");
+            st.putExtra("running", true);
+            st.putExtra("main", Prefs.settings(this).mainBallEnabled && mainBallAllowed);
+            sendBroadcast(st);
+        } catch (Exception ignored) {}
+        wm = (WindowManager) getSystemService(WINDOW_SERVICE);
+        settings = Prefs.settings(this);
+        lastOrientation = getResources().getConfiguration().orientation;
+        startForegroundCompat();
+        refreshReceiver = new BroadcastReceiver() {
+            @Override public void onReceive(Context context, Intent intent) {
+                String action = intent != null ? intent.getAction() : "";
+                if ("com.sky.companion.HIDE_OVERLAY".equals(action)) {
+                    handler.post(() -> hideAllOverlaysForCapture());
+                    return;
+                }
+                if ("com.sky.companion.SHOW_OVERLAY".equals(action)) {
+                    handler.post(() -> restoreOverlaysAfterCapture());
+                    return;
+                }
+                handler.post(() -> {
+                    if (calibrating) return;
+                    settings = Prefs.settings(OverlayService.this);
+                    syncQuickBalls();
+                    if (expanded) rebuildPanelChrome();
+                    applyMainBallVisibility();
+                    if (expanded) {
+                        updateLive();
+                        if (tab.equals("settings") || tab.equals("home")) refreshContent();
+                    }
+                });
+            }
+        };
+        toastReceiver = new BroadcastReceiver() {
+            @Override public void onReceive(Context context, Intent intent) {
+                String msg = intent.getStringExtra("msg");
+                if (msg != null) toast(msg);
+            }
+        };
+        try {
+            IntentFilter f = new IntentFilter("com.sky.companion.REFRESH");
+            f.addAction("com.sky.companion.OVERLAY_REFRESH");
+            f.addAction("com.sky.companion.HIDE_OVERLAY");
+            f.addAction("com.sky.companion.SHOW_OVERLAY");
+            IntentFilter tf = new IntentFilter(SkyAccessibilityService.ACTION_TOAST);
+            if (Build.VERSION.SDK_INT >= 33) {
+                registerReceiver(refreshReceiver, f, Context.RECEIVER_NOT_EXPORTED);
+                registerReceiver(toastReceiver, tf, Context.RECEIVER_NOT_EXPORTED);
+            } else {
+                registerReceiver(refreshReceiver, f);
+                registerReceiver(toastReceiver, tf);
+            }
+        } catch (Exception ignored) {}
+        showBall();
+        syncQuickBalls();
+        try {
+            rikka.shizuku.Shizuku.addRequestPermissionResultListener(shizukuPermListener);
+        } catch (Throwable ignored) { /* Shizuku 不存在也不能崩 */ }
+    }
+
+    @Override public int onStartCommand(Intent intent, int flags, int startId) {
+        if (intent != null && ACTION_HIDE.equals(intent.getAction())) { stopSelf(); return START_NOT_STICKY; }
+        if (intent != null && intent.hasExtra("balls_only")) {
+            mainBallAllowed = !intent.getBooleanExtra("balls_only", false);
+        }
+        if (intent != null && intent.hasExtra("open_tab")) {
+            final String t2 = intent.getStringExtra("open_tab");
+            handler.postDelayed(() -> { if (!expanded) expand(); openTab(t2); }, 250);
+        }
+        if (ballView == null && panelView == null) showBall();
+        if (intent != null && intent.getBooleanExtra("calibrate", false)) {
+            handler.postDelayed(() -> {
+                if (!expanded) expand();
+                handler.postDelayed(this::startCalibration, 300);
+            }, 150);
+        } else if (intent != null && intent.getBooleanExtra("open_settings", false)) {
+            handler.postDelayed(() -> {
+                if (expanded) openTab("settings");
+                else { expand(); handler.postDelayed(() -> openTab("settings"), 200); }
+            }, 150);
+        }
+        applyMainBallVisibility();
+        return START_STICKY;
+    }
+
+    @Override public void onDestroy() {
+        stopTick(); dismissPrompt(); removeCalibration();
+        dismissMiniCard();
+        hideQuickBalls();
+        try { rikka.shizuku.Shizuku.removeRequestPermissionResultListener(shizukuPermListener); } catch (Throwable ignored) {}
+        if (refreshReceiver != null) try { unregisterReceiver(refreshReceiver); } catch (Exception ignored) {}
+        if (toastReceiver != null) try { unregisterReceiver(toastReceiver); } catch (Exception ignored) {}
+        if (ballView != null) try { wm.removeView(ballView); } catch (Exception ignored) {}
+        if (panelView != null) try { wm.removeView(panelView); } catch (Exception ignored) {}
+        ballView = null; panelView = null; isRunning = false; instance = null;
+        try {
+            Intent st = new Intent("com.sky.companion.OVERLAY_STATE");
+            st.putExtra("running", false);
+            st.putExtra("main", false);
+            sendBroadcast(st);
+        } catch (Exception ignored) {}
+        super.onDestroy();
+    }
+
+    private Notification buildNotification() {
+        NotificationManager nm = (NotificationManager) getSystemService(NOTIFICATION_SERVICE);
+        if (Build.VERSION.SDK_INT >= 26) {
+            NotificationChannel ch = new NotificationChannel(CHANNEL_ID, "SkyTools悬浮窗", NotificationManager.IMPORTANCE_LOW);
+            ch.setShowBadge(false);
+            nm.createNotificationChannel(ch);
+        }
+        Intent open = new Intent(this, MainActivity.class);
+        open.setFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+        PendingIntent pi = PendingIntent.getActivity(this, 0, open, PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
+        boolean mainOn = settings != null && settings.mainBallEnabled && mainBallAllowed;
+        Notification.Builder b = Build.VERSION.SDK_INT >= 26 ? new Notification.Builder(this, CHANNEL_ID) : new Notification.Builder(this);
+        b.setContentTitle("SkyTools").setContentText(mainOn ? "悬浮窗运行中" : "快捷浮球独立运行中").setSmallIcon(R.drawable.ic_stat)
+                .setContentIntent(pi).setOngoing(true);
+        return b.build();
+    }
+
+    private void refreshNotificationText() {
+        try {
+            NotificationManager nm = (NotificationManager) getSystemService(NOTIFICATION_SERVICE);
+            nm.notify(NOTIFY_ID, buildNotification());
+        } catch (Exception ignored) {}
+    }
+
+    private void applyMainBallVisibility() {
+        showBall();
+        refreshNotificationText();
+    }
+
+    private void startForegroundCompat() {
+        Notification n = buildNotification();
+        if (Build.VERSION.SDK_INT >= 29) {
+            try { startForeground(NOTIFY_ID, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE); }
+            catch (Exception e) { startForeground(NOTIFY_ID, n); }
+        } else startForeground(NOTIFY_ID, n);
+    }
+
+    private int sw() { return getResources().getDisplayMetrics().widthPixels; }
+    private int sh() { return getResources().getDisplayMetrics().heightPixels; }
+    private boolean landscape() { return sw() > sh(); }
+    private int overlayType() {
+        return Build.VERSION.SDK_INT >= 26 ? WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY : WindowManager.LayoutParams.TYPE_PHONE;
+    }
+    private WindowManager.LayoutParams baseParams(int w, int h, boolean focusable) {
+        WindowManager.LayoutParams p = new WindowManager.LayoutParams(w, h, overlayType(),
+                (focusable ? 0 : WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE) | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+                android.graphics.PixelFormat.TRANSLUCENT);
+        p.gravity = Gravity.TOP | Gravity.START;
+        return p;
+    }
+
+    /** Liquid glass: cross-window backdrop blur (API 31+, graceful no-op otherwise). */
+    private void applyGlass(WindowManager.LayoutParams lp) {
+        if (android.os.Build.VERSION.SDK_INT >= 31) {
+            try { lp.setBlurBehindRadius(Ui.dp(this, 30)); lp.flags |= WindowManager.LayoutParams.FLAG_BLUR_BEHIND; }
+            catch (Throwable ignored) {}
+        }
+    }
+    private int clamp(int v, int min, int max) { return max < min ? min : Math.max(min, Math.min(max, v)); }
+    private float clampF(float v, float min, float max) { return max < min ? min : Math.max(min, Math.min(max, v)); }
+
+    // ================================================================ BALL
+    private void showBall() {
+        settings = Prefs.settings(this);
+        boolean want = settings.mainBallEnabled && mainBallAllowed;
+        if (!want) {
+            if (ballView != null) {
+                View b = ballView; ballView = null; ballCurSize = -1;
+                b.animate().alpha(0f).scaleX(0.6f).scaleY(0.6f).setDuration(150)
+                        .withEndAction(() -> { try { wm.removeView(b); } catch (Exception ignored) {} }).start();
+            }
+            return;
+        }
+        int curSize = Ui.dp(this, settings.ballSizeDp);
+        String sig = settings.ballIcon + "|" + (settings.ballIconPath == null ? "" : settings.ballIconPath)
+                + "|" + settings.ballStyle + "|" + settings.accentColor + "|" + Math.round(settings.ballSizeDp);
+        if (ballView != null && ballCurSize == curSize && sig.equals(ballSig)) return; // same look — never flash
+        if (ballView != null) {
+            View oldBall = ballView; ballView = null;
+            oldBall.animate().alpha(0f).scaleX(0.8f).scaleY(0.8f).setDuration(120)
+                    .withEndAction(() -> { try { wm.removeView(oldBall); } catch (Exception ignored) {} }).start();
+        }
+        ballCurSize = -1;
+        ballView = buildBall();
+        ballParams = baseParams(WindowManager.LayoutParams.WRAP_CONTENT, WindowManager.LayoutParams.WRAP_CONTENT, false);
+        int size = Ui.dp(this, settings.ballSizeDp);
+        int bx = (int) (settings.ballX * sw()), by = (int) (settings.ballY * sh());
+        if (settings.ballX < 0) bx = sw() - size - Ui.dp(this, 12);
+        if (settings.ballY < 0) by = (int) (sh() * 0.42);
+        ballParams.x = clamp(bx, 0, Math.max(0, sw() - size));
+        ballParams.y = clamp(by, 0, Math.max(0, sh() - size));
+        ballView.setOnTouchListener(new View.OnTouchListener() {
+            @Override public boolean onTouch(View v, MotionEvent e) {
+                switch (e.getActionMasked()) {
+                    case MotionEvent.ACTION_DOWN:
+                        downX = e.getRawX(); downY = e.getRawY();
+                        startX = ballParams.x; startY = ballParams.y;
+                        dragging = false; downTime = System.currentTimeMillis();
+                        v.animate().scaleX(0.9f).scaleY(0.9f).setDuration(90).start();
+                        return true;
+                    case MotionEvent.ACTION_MOVE: {
+                        float dx = e.getRawX() - downX, dy = e.getRawY() - downY;
+                        if (!dragging && (Math.abs(dx) > 7 || Math.abs(dy) > 7)) {
+                            dragging = true;
+                            v.animate().scaleX(1.06f).scaleY(1.06f).setDuration(110).start();
+                        }
+                        if (dragging) {
+                            ballParams.x = clamp(startX + (int) dx, 0, Math.max(0, sw() - v.getWidth()));
+                            ballParams.y = clamp(startY + (int) dy, 0, Math.max(0, sh() - v.getHeight()));
+                            try { wm.updateViewLayout(ballView, ballParams); } catch (Exception ignored) {}
+                        }
+                        return true;
+                    }
+                    case MotionEvent.ACTION_UP:
+                        v.animate().scaleX(1f).scaleY(1f).setDuration(160)
+                                .setInterpolator(new android.view.animation.OvershootInterpolator(2f)).start();
+                        v.performHapticFeedback(android.view.HapticFeedbackConstants.VIRTUAL_KEY);
+                        if (!dragging && System.currentTimeMillis() - downTime < 380) expand();
+                        else if (dragging) {
+                            settings.ballX = (float) ballParams.x / Math.max(1, sw());
+                            settings.ballY = (float) ballParams.y / Math.max(1, sh());
+                            Prefs.saveSettings(OverlayService.this, settings);
+                            v.performHapticFeedback(android.view.HapticFeedbackConstants.CLOCK_TICK);
+                        }
+                        return true;
+                }
+                return false;
+            }
+        });
+        boolean added = false;
+        try { wm.addView(ballView, ballParams); added = true; } catch (Exception e) { ballView = null; }
+        if (!added) { ballCurSize = -1; ballSig = ""; return; }
+        ballCurSize = size;
+        ballSig = sig;
+        ballView.setScaleX(0.5f); ballView.setScaleY(0.5f); ballView.setAlpha(0f);
+        ballView.animate().scaleX(1f).scaleY(1f).alpha(1f).setDuration(200)
+                .setInterpolator(new android.view.animation.OvershootInterpolator(1.6f)).start();
+    }
+
+    private View buildBall() {
+        int size = Ui.dp(this, settings.ballSizeDp);
+        FrameLayout root = new FrameLayout(this);
+        root.setLayoutParams(new FrameLayout.LayoutParams(size, size));
+        root.setElevation(Ui.dp(this, 8));
+        GradientDrawable bg = new GradientDrawable(GradientDrawable.Orientation.TL_BR, ballStyleColors());
+        bg.setShape(GradientDrawable.OVAL);
+        View circle = new View(this);
+        circle.setBackground(bg);
+        root.addView(circle, new FrameLayout.LayoutParams(size, size));
+        GradientDrawable ring = new GradientDrawable();
+        ring.setShape(GradientDrawable.OVAL);
+        ring.setColor(Color.TRANSPARENT);
+        ring.setStroke(Ui.dp(this, 1.5f), 0x50FFFFFF);
+        View ringView = new View(this);
+        ringView.setBackground(ring);
+        int inset = Ui.dp(this, 2);
+        FrameLayout.LayoutParams rlp = new FrameLayout.LayoutParams(size - inset * 2, size - inset * 2);
+        rlp.setMargins(inset, inset, inset, inset);
+        root.addView(ringView, rlp);
+        ImageView icon = new ImageView(this);
+        icon.setScaleType(ImageView.ScaleType.FIT_CENTER);
+        int iconSize = Math.round(Ui.dp(this, settings.ballSizeDp * 0.5f));
+        FrameLayout.LayoutParams ilp = new FrameLayout.LayoutParams(iconSize, iconSize);
+        ilp.gravity = Gravity.CENTER;
+        if ("custom".equals(settings.ballIcon) && settings.ballIconPath != null && !settings.ballIconPath.isEmpty()) {
+            try {
+                Bitmap bmp = BitmapFactory.decodeFile(settings.ballIconPath);
+                if (bmp != null) {
+                    android.graphics.drawable.Drawable d = Ui.circleBitmap(Bitmap.createScaledBitmap(bmp, iconSize, iconSize, true));
+                    icon.setImageDrawable(d);
+                    icon.setPadding(Ui.dp(this, 2), Ui.dp(this, 2), Ui.dp(this, 2), Ui.dp(this, 2));
+                } else icon.setImageResource(ballIconRes());
+            } catch (Exception e) { icon.setImageResource(ballIconRes()); }
+        } else {
+            icon.setImageResource(ballIconRes());
+            icon.setImageTintList(android.content.res.ColorStateList.valueOf(Color.WHITE));
+            icon.setPadding(Ui.dp(this, 2), Ui.dp(this, 2), Ui.dp(this, 2), Ui.dp(this, 2));
+        }
+        root.addView(icon, ilp);
+        return root;
+    }
+
+    private int[] ballStyleColors() {
+        switch (settings.ballStyle % 5) {
+            case 1: return new int[]{0xFF34C759, 0xFF1E9E48, 0xFF127A36};
+            case 2: return new int[]{0xFFFF9F0A, 0xFFE07A06, 0xFFB55F00};
+            case 3: return new int[]{0xFFBF5AF2, 0xFF8E36C9, 0xFF6820A0};
+            case 4: return new int[]{0xFF3A3A3C, 0xFF222224, 0xFF111112};
+            default: {
+                int base = settings.accentColor;
+                return new int[]{Ui.blend(base, 0xFFFFFFFF, 0.18f), base, Ui.blend(base, 0xFF000000, 0.36f)};
+            }
+        }
+    }
+
+    private int ballIconRes() { return ballIconResFor(settings.ballIcon); }
+
+    private int ballIconResFor(String name) {
+        switch (name) {
+            case "wings": return R.drawable.ic_ball_wings;
+            case "moon": return R.drawable.ic_ball_moon;
+            case "sun": return R.drawable.ic_ball_sun;
+            case "heart": return R.drawable.ic_ball_heart;
+            case "flower": return R.drawable.ic_ball_flower;
+            case "compass": return R.drawable.ic_ball_compass;
+            case "feather": return R.drawable.ic_ball_feather;
+            case "planet": return R.drawable.ic_ball_planet;
+            case "star4": return R.drawable.ic_ball_star4;
+            case "drop": return R.drawable.ic_ball_drop;
+            default: return R.drawable.ic_ball_spark;
+        }
+    }
+
+    // ================================================================ PANEL
+    private int calcPanelWidth() {
+        if (settings.panelWidthDp > 0) return clamp(Ui.dp(this, settings.panelWidthDp), Ui.dp(this, 240), sw() - Ui.dp(this, 16));
+        int w = landscape() ? Math.min(sw() / 2, Ui.dp(this, 460)) : Math.min(sw() - Ui.dp(this, 20), Ui.dp(this, 390));
+        return Math.max(Ui.dp(this, 240), w);
+    }
+    private int calcPanelHeight() {
+        int min = Ui.dp(this, 240);
+        int max = sh() - Ui.dp(this, 32);
+        return clamp((int) (sh() * settings.panelHeightFrac), min, Math.max(min, max));
+    }
+    private void applyPanelGeometry(boolean resetPos) {
+        int w = calcPanelWidth(), h = calcPanelHeight();
+        panelParams.width = w; panelParams.height = h;
+        if (resetPos || settings.panelX < 0 || settings.panelY < 0) {
+            panelParams.x = landscape() ? Ui.dp(this, 12) : (sw() - w) / 2;
+            panelParams.y = Math.max(Ui.dp(this, 14), (int) (sh() * (landscape() ? 0.05 : 0.07)));
+        } else {
+            panelParams.x = clamp((int) (settings.panelX * sw()), 0, Math.max(0, sw() - w));
+            panelParams.y = clamp((int) (settings.panelY * sh()), 0, Math.max(0, sh() - h));
+        }
+    }
+
+    private void expand() {
+        if (expanded) return;
+        expanded = true;
+        if (ballView != null) { try { wm.removeView(ballView); } catch (Exception ignored) {} ballView = null; }
+        settings = Prefs.settings(this);
+        lastAnimatedTab = null;
+        panelView = buildPanel();
+        panelParams = baseParams(calcPanelWidth(), calcPanelHeight(), false);
+        applyGlass(panelParams);
+        applyPanelGeometry(false);
+        try { wm.addView(panelView, panelParams); } catch (Exception ignored) {}
+        panelView.setAlpha(0f);
+        panelView.setScaleX(0.90f); panelView.setScaleY(0.90f);
+        panelView.setTranslationY(Ui.dp(this, 12));
+        panelView.animate().alpha(1f).scaleX(1f).scaleY(1f).translationY(0f).setDuration(240)
+                .setInterpolator(new android.view.animation.OvershootInterpolator(1.05f)).start();
+        startTick();
+        scheduleAutoCollapse();
+    }
+
+    private void collapse() {
+        if (!expanded) return;
+        stopTick(); dismissPrompt(); removeCalibration();
+        View old = panelView;
+        panelView = null;
+        expanded = false;
+        if (autoCollapseRunnable != null) handler.removeCallbacks(autoCollapseRunnable);
+        if (old != null) {
+            old.animate().alpha(0f).scaleX(0.92f).scaleY(0.92f).translationY(Ui.dp(this, 10)).setDuration(150)
+                    .setInterpolator(new android.view.animation.AccelerateInterpolator(1.4f))
+                    .withEndAction(() -> { try { wm.removeView(old); } catch (Exception ignored) {} }).start();
+        }
+        handler.postDelayed(this::showBall, 60);
+    }
+
+    private void scheduleAutoCollapse() {
+        if (autoCollapseRunnable != null) handler.removeCallbacks(autoCollapseRunnable);
+        if (!settings.autoCollapse || promptOpen || calibrating) return;
+        autoCollapseRunnable = () -> { if (!promptOpen && !calibrating) collapse(); };
+        handler.postDelayed(autoCollapseRunnable, Math.max(5, settings.autoCollapseSec) * 1000L);
+    }
+    private void resetAutoCollapse() { if (expanded) scheduleAutoCollapse(); }
+    private void openPromptState() {
+        promptOpen = true;
+        if (autoCollapseRunnable != null) { handler.removeCallbacks(autoCollapseRunnable); autoCollapseRunnable = null; }
+    }
+    private void closePromptState() { promptOpen = false; if (expanded) scheduleAutoCollapse(); }
+
+    private void startTick() {
+        stopTick();
+        tickRunnable = new Runnable() {
+            @Override public void run() {
+                if (!expanded) return;
+                updateLive();
+                tickCount++;
+                if (tickCount % 30 == 0 && !promptOpen && !calibrating
+                        && (tab.equals("home") || tab.equals("calendar"))) {
+                    refreshContentPreserveScroll();
+                }
+                handler.postDelayed(this, 1000);
+            }
+        };
+        handler.post(tickRunnable);
+    }
+    private void stopTick() { if (tickRunnable != null) handler.removeCallbacks(tickRunnable); tickRunnable = null; }
+
+    private View buildPanel() {
+        FrameLayout windowRoot = new FrameLayout(this) {
+            @Override public boolean dispatchTouchEvent(MotionEvent ev) {
+                resetAutoCollapse();
+                return super.dispatchTouchEvent(ev);
+            }
+        };
+        GradientDrawable bg = new GradientDrawable();
+        float op = Math.max(0.65f, settings.opacity);
+        boolean glassCap = android.os.Build.VERSION.SDK_INT >= 31;
+        bg.setColor(Ui.withAlpha(Ui.surface(this), glassCap ? Math.min(op, 0.80f) : op));
+        bg.setCornerRadius(Ui.dp(this, 26));
+        bg.setStroke(Ui.dp(this, 1), Ui.dark(this) ? Ui.withAlpha(0xFFFFFFFF, 0.10f) : Ui.withAlpha(0xFFFFFFFF, 0.55f));
+        windowRoot.setBackground(bg);
+        windowRoot.setElevation(Ui.dp(this, 16));
+        windowRoot.setClipToOutline(true);
+        Ui.decorateBackground(this, windowRoot, true);
+
+        LinearLayout col = Ui.col(this);
+        col.setPadding(Ui.dp(this, 12), Ui.dp(this, 10), Ui.dp(this, 12), Ui.dp(this, 10));
+        windowRoot.addView(col, new FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
+
+        // header: drag area (logo+title+clock) + theme + settings + close
+        LinearLayout head = Ui.row(this);
+        LinearLayout dragArea = Ui.row(this);
+        dragArea.addView(Ui.tv(this, "SkyTools", 16, Ui.ink(this), Typeface.BOLD));
+        panelClock = Ui.tv(this, SkyData.fmtTimeSec(SkyData.chinaNow()), 14, Ui.blue(this), Typeface.BOLD);
+        panelClock.setPadding(Ui.dp(this, 8), 0, 0, 0);
+        dragArea.addView(panelClock, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1));
+        dragArea.setPadding(Ui.dp(this, 2), Ui.dp(this, 4), Ui.dp(this, 2), Ui.dp(this, 4));
+        attachPanelDrag(dragArea);
+        head.addView(dragArea, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1));
+        int hp = Ui.dp(this, 8);
+        ImageView themeBtn = Icon.view(this, Ui.dark(this) ? R.drawable.ic_ball_sun : R.drawable.ic_ball_moon, 22, Ui.ink2(this));
+        themeBtn.setPadding(hp, hp, hp, hp);
+        themeBtn.setBackground(Ui.round(this, Ui.withAlpha(Ui.surface2(this), settings.opacity), 999));
+        themeBtn.setOnTouchListener(Ui.pressTouch());
+        themeBtn.setOnClickListener(v -> { v.performHapticFeedback(android.view.HapticFeedbackConstants.VIRTUAL_KEY); toggleTheme(); });
+        head.addView(themeBtn);
+        head.addView(Ui.hspace(this, 7));
+        ImageView closeBtn = Icon.view(this, R.drawable.ic_close, 22, Ui.ink2(this));
+        closeBtn.setPadding(hp, hp, hp, hp);
+        closeBtn.setBackground(Ui.round(this, Ui.withAlpha(Ui.surface2(this), settings.opacity), 999));
+        closeBtn.setOnTouchListener(Ui.pressTouch());
+        closeBtn.setOnClickListener(v -> { v.performHapticFeedback(android.view.HapticFeedbackConstants.VIRTUAL_KEY); collapse(); });
+        head.addView(closeBtn);
+        col.addView(head);
+        col.addView(Ui.vspace(this, 8));
+
+        tabBar = Ui.row(this);
+        tabBar.setBackground(Ui.round(this, Ui.withAlpha(Ui.surface2(this), settings.opacity), 15));
+        tabBar.setPadding(Ui.dp(this, 3), Ui.dp(this, 3), Ui.dp(this, 3), Ui.dp(this, 3));
+        col.addView(tabBar);
+        col.addView(Ui.vspace(this, 8));
+
+        contentHost = Ui.col(this);
+        col.addView(contentHost, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1));
+
+        // resize grip bottom-right
+        TextView grip = Ui.tv(this, "◢", 16, Ui.ink2(this), Typeface.BOLD);
+        grip.setGravity(Gravity.CENTER);
+        grip.setAlpha(0.55f);
+        grip.setPadding(Ui.dp(this, 4), Ui.dp(this, 4), Ui.dp(this, 2), Ui.dp(this, 2));
+        FrameLayout.LayoutParams glp = new FrameLayout.LayoutParams(Ui.dp(this, 34), Ui.dp(this, 34), Gravity.BOTTOM | Gravity.END);
+        attachResizeGrip(grip);
+        windowRoot.addView(grip, glp);
+
+        rebuildTabs();
+        refreshContent();
+        updateLive();
+        chromeSig = chromeSignature();
+        return windowRoot;
+    }
+
+    private void attachPanelDrag(View v) {
+        v.setOnTouchListener(new View.OnTouchListener() {
+            @Override public boolean onTouch(View view, MotionEvent e) {
+                switch (e.getActionMasked()) {
+                    case MotionEvent.ACTION_DOWN:
+                        downX = e.getRawX(); downY = e.getRawY();
+                        startX = panelParams.x; startY = panelParams.y;
+                        dragging = false;
+                        return true;
+                    case MotionEvent.ACTION_MOVE: {
+                        float dx = e.getRawX() - downX, dy = e.getRawY() - downY;
+                        if (Math.abs(dx) > 4 || Math.abs(dy) > 4) dragging = true;
+                        if (dragging) {
+                            panelParams.x = clamp(startX + (int) dx, 0, Math.max(0, sw() - panelParams.width));
+                            panelParams.y = clamp(startY + (int) dy, 0, Math.max(0, sh() - panelParams.height));
+                            try { wm.updateViewLayout(panelView, panelParams); } catch (Exception ignored) {}
+                        }
+                        return true;
+                    }
+                    case MotionEvent.ACTION_UP:
+                    case MotionEvent.ACTION_CANCEL:
+                        if (dragging) {
+                            settings.panelX = (float) panelParams.x / Math.max(1, sw());
+                            settings.panelY = (float) panelParams.y / Math.max(1, sh());
+                            Prefs.saveSettings(OverlayService.this, settings);
+                        }
+                        return true;
+                }
+                return false;
+            }
+        });
+    }
+
+    private void attachResizeGrip(View v) {
+        v.setOnTouchListener(new View.OnTouchListener() {
+            @Override public boolean onTouch(View view, MotionEvent e) {
+                switch (e.getActionMasked()) {
+                    case MotionEvent.ACTION_DOWN:
+                        downX = e.getRawX(); downY = e.getRawY();
+                        startX = panelParams.width; startY = panelParams.height;
+                        view.performHapticFeedback(android.view.HapticFeedbackConstants.VIRTUAL_KEY);
+                        view.animate().scaleX(1.25f).scaleY(1.25f).setDuration(90).start();
+                        return true;
+                    case MotionEvent.ACTION_MOVE: {
+                        float dx = e.getRawX() - downX, dy = e.getRawY() - downY;
+                        int minW = Ui.dp(OverlayService.this, 240), maxW = sw() - Ui.dp(OverlayService.this, 16);
+                        int minH = Ui.dp(OverlayService.this, 240), maxH = sh() - Ui.dp(OverlayService.this, 32);
+                        int w = clamp(startX + (int) dx, Math.min(minW, maxW), maxW);
+                        int h = clamp(startY + (int) dy, Math.min(minH, maxH), maxH);
+                        panelParams.width = w; panelParams.height = h;
+                        if (panelParams.x + w > sw()) panelParams.x = Math.max(0, sw() - w);
+                        if (panelParams.y + h > sh()) panelParams.y = Math.max(0, sh() - h);
+                        try { wm.updateViewLayout(panelView, panelParams); } catch (Exception ignored) {}
+                        return true;
+                    }
+                    case MotionEvent.ACTION_UP:
+                    case MotionEvent.ACTION_CANCEL:
+                        settings.panelWidthDp = panelParams.width / getResources().getDisplayMetrics().density;
+                        settings.panelHeightFrac = Math.max(0.3f, Math.min(0.92f, panelParams.height / (float) sh()));
+                        settings.panelX = (float) panelParams.x / Math.max(1, sw());
+                        settings.panelY = (float) panelParams.y / Math.max(1, sh());
+                        Prefs.saveSettings(OverlayService.this, settings);
+                        view.animate().scaleX(1f).scaleY(1f).setDuration(180)
+                                .setInterpolator(new android.view.animation.OvershootInterpolator(2f)).start();
+                        view.performHapticFeedback(android.view.HapticFeedbackConstants.CLOCK_TICK);
+                        return true;
+                }
+                return false;
+            }
+        });
+    }
+
+    private void toggleTheme() {
+        boolean dark = Ui.dark(this);
+        applyThemeMode(dark ? 1 : 2);
+    }
+
+    private void applyThemeMode(int mode) {
+        settings.themeMode = mode;
+        Prefs.saveSettings(this, settings);
+        settings = Prefs.settings(this);
+        rebuildPanelChrome();
+        notifyAppearanceChanged();
+        toast(mode == 1 ? "已切换浅色模式" : (mode == 2 ? "已切换深色模式" : "跟随系统主题"));
+    }
+
+    private void notifyAppearanceChanged() {
+        try { sendBroadcast(new Intent("com.sky.companion.MAIN_REFRESH")); } catch (Exception ignored) {}
+    }
+
+    private int chromeSignature() {
+        return java.util.Objects.hash(settings.themeMode, settings.accentColor,
+                Math.round(settings.opacity * 100), settings.bgImage == null ? "" : settings.bgImage,
+                settings.ballIcon, settings.ballStyle, settings.quickBallSizeDp);
+    }
+
+    private void rebuildPanelChrome() {
+        if (!expanded || panelView == null || panelParams == null) return;
+        int sig = chromeSignature();
+        if (sig == chromeSig) return; // appearance unchanged — never flash the panel
+        if (rebuildPending) return;   // a rebuild is queued; it will read fresh settings
+        chromeSig = sig;
+        rebuildPending = true;
+        handler.post(() -> {
+            rebuildPending = false;
+            if (!expanded || panelView == null || panelParams == null) return;
+            int w = panelParams.width, h = panelParams.height, x = panelParams.x, y = panelParams.y;
+            dismissPrompt();
+            View old = panelView;
+            panelView = null;
+            try { wm.removeView(old); } catch (Exception ignored) {}
+            panelView = buildPanel();
+            panelParams.width = w; panelParams.height = h; panelParams.x = x; panelParams.y = y;
+            try { wm.addView(panelView, panelParams); } catch (Exception ignored) {}
+            panelView.setScaleX(0.92f); panelView.setScaleY(0.92f); panelView.setAlpha(0f);
+            panelView.animate().scaleX(1f).scaleY(1f).alpha(1f).setDuration(230)
+                    .setInterpolator(new android.view.animation.OvershootInterpolator(1.05f)).start();
+            updateLive();
+        });
+    }
+
+    private String[][] tabs() {
+        return new String[][]{
+                {"home", "首页", "ic_spark"},
+                {"calendar", "日历", "ic_calendar"},
+                {"tasks", "任务", "ic_tasks"},
+                {"notes", "备忘", "ic_note"},
+                {"wings", "光翼", "ic_wings"},
+                {"height", "身高", "ic_height"},
+                {"settings", "设置", "ic_settings"}
+        };
+    }
+    private int iconRes(String name) {
+        switch (name) {
+            case "ic_calendar": return R.drawable.ic_calendar;
+            case "ic_tasks": return R.drawable.ic_tasks;
+            case "ic_note": return R.drawable.ic_note;
+            case "ic_wings": return R.drawable.ic_wings;
+            case "ic_height": return R.drawable.ic_height;
+            case "ic_settings": return R.drawable.ic_settings;
+            default: return R.drawable.ic_spark;
+        }
+    }
+    private void rebuildTabs() {
+        tabBar.removeAllViews();
+        tabBar.setAlpha(0.0f);
+        tabBar.animate().alpha(1f).setDuration(120).start();
+        for (String[] t : tabs()) {
+            final String key = t[0];
+            boolean active = key.equals(tab);
+            LinearLayout item = Ui.col(this);
+            item.setGravity(Gravity.CENTER);
+            item.setPadding(0, Ui.dp(this, 7), 0, Ui.dp(this, 6));
+            item.setBackground(active ? Ui.pressable(this, Ui.round(this, Ui.blueSoft(this), 12), 12)
+                    : Ui.pressable(this, Ui.round(this, android.graphics.Color.TRANSPARENT, 12), 12));
+            item.addView(Icon.view(this, iconRes(t[2]), 18, active ? Ui.blue(this) : Ui.ink2(this)));
+            item.addView(Ui.tv(this, t[1], 10, active ? Ui.blue(this) : Ui.ink2(this), Typeface.BOLD));
+            item.setOnClickListener(v -> {
+                v.performHapticFeedback(android.view.HapticFeedbackConstants.VIRTUAL_KEY);
+                item.animate().scaleX(0.9f).scaleY(0.9f).setDuration(70)
+                        .withEndAction(() -> item.animate().scaleX(1f).scaleY(1f).setDuration(170)
+                                .setInterpolator(new android.view.animation.OvershootInterpolator(1.9f)).start()).start();
+                openTab(key);
+            });
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1);
+            if (tabBar.getChildCount() > 0) lp.setMarginStart(Ui.dp(this, 2));
+            tabBar.addView(item, lp);
+        }
+    }
+    private void openTab(String key) {
+        tab = key;
+        rebuildTabs();
+        refreshContentReset();
+        resetAutoCollapse();
+    }
+    private void refreshContent() { refreshInner(true); }
+
+    private void refreshContentReset() { refreshInner(false); }
+
+
+    /** Restore scroll AFTER layout — a plain post() runs before first layout and gets clamped to 0. */
+    private void restoreScrollViewPos(final ScrollView sv, final int y) {
+        if (sv == null || y <= 0) return;
+        try {
+            android.view.ViewTreeObserver vto = sv.getViewTreeObserver();
+            vto.addOnGlobalLayoutListener(new android.view.ViewTreeObserver.OnGlobalLayoutListener() {
+                boolean fired = false;
+                @Override public void onGlobalLayout() {
+                    if (fired) return;
+                    fired = true;
+                    try { sv.getViewTreeObserver().removeOnGlobalLayoutListener(this); } catch (Throwable ignored) {}
+                    sv.post(() -> { try { sv.scrollTo(0, y); } catch (Throwable ignored) {} });
+                }
+            });
+        } catch (Throwable ignored) {}
+        sv.postDelayed(() -> { try { sv.scrollTo(0, y); } catch (Throwable ignored) {} }, 150);
+        sv.postDelayed(() -> { try { sv.scrollTo(0, y); } catch (Throwable ignored) {} }, 350);
+    }
+
+    private void refreshInner(boolean preserve) {
+        if (contentHost == null) return;
+        liveCountdowns.clear(); liveCountdownTargets.clear(); liveCountdownIsEnd.clear();
+        int restoreY = -1;
+        boolean tabChanged = !tab.equals(lastAnimatedTab);
+        if (preserve && !tabChanged && contentHost.getChildCount() > 0 && contentHost.getChildAt(0) instanceof ScrollView)
+            restoreY = ((ScrollView) contentHost.getChildAt(0)).getScrollY();
+        contentHost.removeAllViews();
+        View v;
+        switch (tab) {
+            case "calendar": v = buildCalendarTab(); break;
+            case "tasks": v = buildTasksTab(); break;
+            case "notes": v = buildNotesTab(); break;
+            case "wings": v = buildWingsTab(); break;
+            case "height": v = buildHeightTab(); break;
+            case "settings": v = buildSettingsTab(); break;
+            default: v = buildHomeTab();
+        }
+        ScrollView sv = new ScrollView(this);
+        sv.setVerticalScrollBarEnabled(false);
+        sv.setClipToPadding(false);
+        sv.setFillViewport(true);
+        sv.addView(v);
+        contentHost.addView(sv, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.MATCH_PARENT));
+        if (!tab.equals(lastAnimatedTab)) {
+            lastAnimatedTab = tab;
+            if (v instanceof ViewGroup) {
+                ViewGroup g = (ViewGroup) v;
+                for (int ci = 0; ci < g.getChildCount(); ci++) {
+                    View cc = g.getChildAt(ci);
+                    cc.setAlpha(0f);
+                    cc.setTranslationY(Ui.dp(this, 12));
+                    cc.animate().alpha(1f).translationY(0f).setDuration(240)
+                            .setStartDelay(40L * ci)
+                            .setInterpolator(new android.view.animation.DecelerateInterpolator(1.7f)).start();
+                }
+            }
+        }
+        restoreScrollViewPos(sv, restoreY);
+    }
+
+    private void refreshContentPreserveScroll() { refreshContent(); }
+
+    private void updateLive() {
+        Calendar now = SkyData.chinaNow();
+        String hms = SkyData.fmtTimeSec(now);
+        if (panelClock != null) panelClock.setText(hms);
+        if (homeClock != null) homeClock.setText(hms);
+        if (homeDate != null) homeDate.setText("中国时间 · " + (now.get(Calendar.MONTH) + 1) + "月" + now.get(Calendar.DAY_OF_MONTH) + "日 星期" + SkyData.WEEKDAYS[now.get(Calendar.DAY_OF_WEEK) - 1]);
+        long nowMs = now.getTimeInMillis();
+        for (int i = 0; i < liveCountdowns.size(); i++) {
+            TextView tv = liveCountdowns.get(i);
+            if (tv == null) continue;
+            Long target = liveCountdownTargets.get(i);
+            boolean isEnd = liveCountdownIsEnd.get(i);
+            if (target != null && target > 0) tv.setText(SkyData.formatCountdown(target - nowMs, isEnd));
+        }
+    }
+
+    // ================================================================ TAB HOME
+    private View buildHomeTab() {
+        LinearLayout col = Ui.col(this);
+        Calendar now = SkyData.chinaNow();
+        LinearLayout clockCard = Ui.card(this, 14);
+        clockCard.setBackground(Ui.round(this, Ui.blueSoft(this), 18));
+        LinearLayout ct = Ui.row(this);
+        circleIcon(ct, R.drawable.ic_clock, 42, Ui.blue(this));
+        ct.addView(Ui.hspace(this, 10));
+        LinearLayout cl = Ui.col(this);
+        homeClock = Ui.tv(this, SkyData.fmtTimeSec(now), 32, Ui.ink(this), Typeface.BOLD);
+        cl.addView(homeClock);
+        homeDate = Ui.tv(this, "中国时间 · " + (now.get(Calendar.MONTH) + 1) + "月" + now.get(Calendar.DAY_OF_MONTH) + "日 星期" + SkyData.WEEKDAYS[now.get(Calendar.DAY_OF_WEEK) - 1], 10, Ui.ink2(this));
+        cl.addView(homeDate);
+        ct.addView(cl, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1));
+        clockCard.addView(ct);
+        col.addView(clockCard);
+        col.addView(Ui.vspace(this, 10));
+
+        LinearLayout daily = Ui.card(this, 14);
+        LinearLayout dh = Ui.row(this);
+        dh.addView(Icon.view(this, R.drawable.ic_bell, 18, Ui.orange(this)));
+        dh.addView(Ui.hspace(this, 8));
+        dh.addView(Ui.tv(this, "每日任务", 15, Ui.ink(this), Typeface.BOLD), new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1));
+        daily.addView(dh);
+        daily.addView(Ui.vspace(this, 3));
+        daily.addView(Ui.tv(this, "向光遇发送 Shift 键值查看每日任务（需 Shizuku 授权）。", 10, Ui.ink2(this)));
+        daily.addView(Ui.vspace(this, 8));
+        daily.addView(Ui.iconBtn(this, R.drawable.ic_play, "查看每日任务", true, v -> runDailyAction()));
+        col.addView(daily);
+        col.addView(Ui.vspace(this, 10));
+
+        LinearLayout tcard = Ui.card(this, 14);
+        LinearLayout th = Ui.row(this);
+        th.addView(Icon.view(this, R.drawable.ic_tasks, 18, Ui.blue(this)));
+        th.addView(Ui.hspace(this, 8));
+        th.addView(Ui.tv(this, "今日任务", 15, Ui.ink(this), Typeface.BOLD), new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1));
+        TextView more = Ui.tv(this, "填写", 11, Ui.blue(this), Typeface.BOLD);
+        more.setPadding(Ui.dp(this, 8), Ui.dp(this, 4), Ui.dp(this, 2), Ui.dp(this, 4));
+        more.setOnClickListener(v -> openTab("tasks"));
+        th.addView(more);
+        tcard.addView(th);
+        tcard.addView(Ui.vspace(this, 4));
+        List<Prefs.TaskItem> tasks = Prefs.tasks(this);
+        for (int i = 0; i < 4; i++) {
+            final int idx = i;
+            Prefs.TaskItem t = tasks.get(i);
+            LinearLayout row = Ui.row(this);
+            row.setPadding(0, Ui.dp(this, 4), 0, Ui.dp(this, 4));
+            CheckBox cb = new CheckBox(this);
+            cb.setChecked(t.done);
+            cb.setButtonTintList(android.content.res.ColorStateList.valueOf(Ui.blue(this)));
+            cb.setOnCheckedChangeListener((b, checked) -> {
+                resetAutoCollapse();
+                List<Prefs.TaskItem> list = Prefs.tasks(this);
+                list.get(idx).done = checked;
+                Prefs.saveTasks(this, list);
+            });
+            row.addView(cb);
+            TextView tv = Ui.tv(this, t.text == null || t.text.isEmpty() ? "任务 " + (i + 1) + "（点击填写）" : t.text, 13,
+                    t.text == null || t.text.isEmpty() ? Ui.ink2(this) : (t.done ? Ui.ink2(this) : Ui.ink(this)));
+            row.addView(tv, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1));
+            row.setOnClickListener(v -> openTab("tasks"));
+            tcard.addView(row);
+        }
+        col.addView(tcard);
+        col.addView(Ui.vspace(this, 10));
+
+        // quick floating balls summary (management lives in settings)
+        int floatCount = 0;
+        for (Prefs.QuickAction qa : Prefs.quickActions(this)) if (qa.floating) floatCount++;
+        LinearLayout qrow = Ui.row(this);
+        qrow.setPadding(Ui.dp(this, 12), Ui.dp(this, 10), Ui.dp(this, 12), Ui.dp(this, 10));
+        qrow.setBackground(Ui.pressable(this, Ui.round(this, Ui.withAlpha(Ui.surface2(this), settings.opacity), 14), 14));
+        qrow.addView(Icon.view(this, R.drawable.ic_layers, 16, Ui.blue(this)));
+        qrow.addView(Ui.hspace(this, 8));
+        qrow.addView(Ui.tv(this, "快捷浮球 " + floatCount + " 个 · 点击管理", 12, Ui.ink(this), Typeface.BOLD),
+                new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1));
+        qrow.addView(Icon.view(this, R.drawable.ic_chevron_right, 14, Ui.ink2(this)));
+        qrow.setOnClickListener(v -> openTab("settings"));
+        col.addView(qrow);
+        return col;
+    }
+
+    private void circleIcon(LinearLayout parent, int res, float dp, int tint) {
+        FrameLayout f = new FrameLayout(this);
+        GradientDrawable bg = new GradientDrawable();
+        bg.setShape(GradientDrawable.OVAL);
+        bg.setColor(Ui.withAlpha(Ui.surface(this), 0.9f));
+        f.setBackground(bg);
+        int sz = Ui.dp(this, dp);
+        ImageView iv = Icon.view(this, res, dp * 0.56f, tint);
+        FrameLayout.LayoutParams ilp = new FrameLayout.LayoutParams(Ui.dp(this, dp * 0.56f), Ui.dp(this, dp * 0.56f));
+        ilp.gravity = Gravity.CENTER;
+        f.addView(iv, ilp);
+        parent.addView(f, new LinearLayout.LayoutParams(sz, sz));
+    }
+
+    private int quickIcon(String kind) {
+        if (kind == null) return R.drawable.ic_spark;
+        if (kind.equals("daily")) return R.drawable.ic_bell;
+        if (kind.equals("card:tasks")) return R.drawable.ic_tasks;
+        if (kind.equals("card:calendar")) return R.drawable.ic_calendar;
+        if (kind.startsWith("tab:")) {
+            String t = kind.substring(4);
+            if (t.equals("calendar")) return R.drawable.ic_calendar;
+            if (t.equals("tasks")) return R.drawable.ic_tasks;
+            if (t.equals("notes")) return R.drawable.ic_note;
+            if (t.equals("wings")) return R.drawable.ic_wings;
+            if (t.equals("height")) return R.drawable.ic_height;
+            if (t.equals("settings")) return R.drawable.ic_settings;
+        }
+        if (kind.startsWith("global:")) return R.drawable.ic_layers;
+        if (kind.startsWith("calibrate")) return R.drawable.ic_height;
+        return R.drawable.ic_spark;
+    }
+
+    private void runDailyAction() {
+        // close any focusable overlay of ours first so the injected key reaches the game
+        dismissPrompt(); dismissMiniCard();
+        DailyTrigger.perform(this, false, (ok, msg) -> toastLong(msg));
+    }
+
+    private void startCalibration() {
+        if (calibrating) return;
+        dismissPrompt();
+        calibrating = true;
+        calX = settings.dailyX; calY = settings.dailyY;
+        FrameLayout root = new FrameLayout(this);
+        root.setBackgroundColor(0x88000000);
+        TextView tip = Ui.tv(this, "把十字拖动到光遇每日任务图标上，然后点保存\n当前：" + String.format(Locale.US, "%.1f%%, %.1f%%", calX * 100, calY * 100), 13, Color.WHITE, Typeface.BOLD);
+        tip.setGravity(Gravity.CENTER);
+        tip.setPadding(Ui.dp(this, 16), Ui.dp(this, 14), Ui.dp(this, 16), Ui.dp(this, 14));
+        tip.setBackground(Ui.round(this, 0xB3000000, 14));
+        FrameLayout.LayoutParams tlp = new FrameLayout.LayoutParams(FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.TOP | Gravity.CENTER_HORIZONTAL);
+        tlp.topMargin = Ui.dp(this, 50);
+        root.addView(tip, tlp);
+
+        TextView cross = Ui.tv(this, "✛", 44, Color.WHITE, Typeface.BOLD);
+        cross.setGravity(Gravity.CENTER);
+        cross.setBackground(Ui.roundStroke(this, 0x22000000, 0xCCFFFFFF, 24));
+        root.addView(cross, new FrameLayout.LayoutParams(Ui.dp(this, 64), Ui.dp(this, 64)));
+        final TextView tipRef = tip;
+        final TextView crossRef = cross;
+        final Runnable updatePos = new Runnable() {
+            @Override public void run() {
+                int cx = (int) (calX * sw()), cy = (int) (calY * sh());
+                crossRef.setTranslationX(cx - crossRef.getWidth() / 2f);
+                crossRef.setTranslationY(cy - crossRef.getHeight() / 2f);
+                tipRef.setText("把十字拖动到光遇每日任务图标上，然后点保存\n当前：" + String.format(Locale.US, "%.1f%%, %.1f%%", calX * 100, calY * 100));
+            }
+        };
+        root.setOnTouchListener(new View.OnTouchListener() {
+            @Override public boolean onTouch(View v, MotionEvent e) {
+                if (e.getActionMasked() == MotionEvent.ACTION_DOWN || e.getActionMasked() == MotionEvent.ACTION_MOVE) {
+                    calX = clampF(e.getX() / sw(), 0.01f, 0.99f);
+                    calY = clampF(e.getY() / sh(), 0.01f, 0.99f);
+                    updatePos.run();
+                    return true;
+                }
+                return true;
+            }
+        });
+        LinearLayout actions = Ui.row(this);
+        actions.setGravity(Gravity.CENTER);
+        TextView save = Ui.tv(this, "保存位置", 14, Color.WHITE, Typeface.BOLD);
+        save.setPadding(Ui.dp(this, 18), Ui.dp(this, 10), Ui.dp(this, 18), Ui.dp(this, 10));
+        save.setBackground(Ui.round(this, Ui.blue(this), 12));
+        save.setOnClickListener(v -> {
+            settings.dailyX = calX; settings.dailyY = calY;
+            Prefs.saveSettings(this, settings);
+            removeCalibration();
+            toast("已保存任务图标位置");
+            if (expanded && tab.equals("settings")) refreshContent();
+        });
+        TextView cancel = Ui.tv(this, "取消", 14, Color.WHITE, Typeface.BOLD);
+        cancel.setPadding(Ui.dp(this, 18), Ui.dp(this, 10), Ui.dp(this, 18), Ui.dp(this, 10));
+        cancel.setBackground(Ui.round(this, 0x66000000, 12));
+        cancel.setOnClickListener(v -> removeCalibration());
+        actions.addView(save);
+        actions.addView(Ui.hspace(this, 12));
+        actions.addView(cancel);
+        FrameLayout.LayoutParams alp = new FrameLayout.LayoutParams(FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
+        alp.bottomMargin = Ui.dp(this, 48);
+        root.addView(actions, alp);
+
+        calibrateLayer = root;
+        WindowManager.LayoutParams lp = baseParams(WindowManager.LayoutParams.MATCH_PARENT, WindowManager.LayoutParams.MATCH_PARENT, true);
+        try { wm.addView(calibrateLayer, lp); } catch (Exception e) { calibrating = false; calibrateLayer = null; return; }
+        root.post(updatePos);
+    }
+
+    private void removeCalibration() {
+        if (calibrateLayer != null) {
+            try { wm.removeView(calibrateLayer); } catch (Exception ignored) {}
+            calibrateLayer = null;
+        }
+        calibrating = false;
+        if (expanded) scheduleAutoCollapse();
+    }
+
+    // ================================================================ TAB CALENDAR
+    private View buildCalendarTab() {
+        LinearLayout col = Ui.col(this);
+        Calendar base = SkyData.chinaNow();
+        base.add(Calendar.MONTH, calOffset);
+        int year = base.get(Calendar.YEAR), mon = base.get(Calendar.MONTH);
+
+        LinearLayout head = Ui.row(this);
+        ImageView prev = Icon.view(this, R.drawable.ic_chevron_left, 20, Ui.ink(this));
+        prev.setOnClickListener(v -> { calOffset--; lastAnimatedTab = null; refreshContent(); });
+        head.addView(prev);
+        TextView title = Ui.tv(this, year + "年 " + (mon + 1) + "月", 15, Ui.ink(this), Typeface.BOLD);
+        title.setGravity(Gravity.CENTER);
+        head.addView(title, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1));
+        ImageView next = Icon.view(this, R.drawable.ic_chevron_right, 20, Ui.ink(this));
+        next.setOnClickListener(v -> { calOffset++; lastAnimatedTab = null; refreshContent(); });
+        head.addView(next);
+        col.addView(head);
+        col.addView(Ui.vspace(this, 4));
+
+        LinearLayout wd = Ui.row(this);
+        for (String w : SkyData.WEEKDAYS) {
+            TextView t = Ui.tv(this, w, 10, Ui.ink2(this), Typeface.BOLD);
+            t.setGravity(Gravity.CENTER);
+            wd.addView(t, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1));
+        }
+        col.addView(wd);
+
+        Calendar first = Calendar.getInstance(SkyData.CN, Locale.CHINA);
+        first.clear(); first.set(year, mon, 1);
+        int firstDow = first.get(Calendar.DAY_OF_WEEK) - 1;
+        Calendar last = (Calendar) first.clone();
+        last.add(Calendar.MONTH, 1); last.add(Calendar.DAY_OF_MONTH, -1);
+        int dim = last.get(Calendar.DAY_OF_MONTH);
+        Calendar today = SkyData.chinaNow();
+        if (calSelected == null) calSelected = (Calendar) today.clone();
+        LinearLayout weekRow = null;
+        for (int i = 0; i < firstDow + dim; i++) {
+            if (i % 7 == 0) { weekRow = Ui.row(this); col.addView(weekRow); }
+            final Calendar day = Calendar.getInstance(SkyData.CN, Locale.CHINA);
+            day.clear(); day.set(year, mon, 1);
+            int dnum = i - firstDow + 1;
+            if (dnum < 1 || dnum > dim) { weekRow.addView(new View(this), new LinearLayout.LayoutParams(0, Ui.dp(this, 46), 1)); continue; }
+            day.set(Calendar.DAY_OF_MONTH, dnum);
+            boolean isToday = day.get(Calendar.YEAR) == today.get(Calendar.YEAR) && day.get(Calendar.DAY_OF_YEAR) == today.get(Calendar.DAY_OF_YEAR);
+            boolean isSel = calSelected != null && calSelected.get(Calendar.YEAR) == day.get(Calendar.YEAR)
+                    && calSelected.get(Calendar.MONTH) == day.get(Calendar.MONTH)
+                    && calSelected.get(Calendar.DAY_OF_MONTH) == day.get(Calendar.DAY_OF_MONTH);
+            LinearLayout cell = Ui.col(this);
+            cell.setGravity(Gravity.CENTER);
+            GradientDrawable bg = new GradientDrawable();
+            bg.setCornerRadius(Ui.dp(this, 9));
+            bg.setColor(isSel ? Ui.blue(this) : (isToday ? Ui.blueSoft(this) : Color.TRANSPARENT));
+            cell.setBackground(Ui.pressable(this, bg, 9));
+            cell.addView(Ui.tv(this, String.valueOf(dnum), 12, isSel ? Color.WHITE : Ui.ink(this), isToday ? Typeface.BOLD : Typeface.NORMAL));
+            int indicatorIcon = dayEventIcon(day);
+            if (indicatorIcon != 0) {
+                ImageView iv = new ImageView(this);
+                iv.setImageResource(indicatorIcon);
+                int tint = isSel ? Color.WHITE : (SkyData.isSpecial(day) ? ("黑石".equals(SkyData.stoneType(day)) ? 0xFF64748B : 0xFFFF5A52) : Ui.orange(this));
+                iv.setImageTintList(android.content.res.ColorStateList.valueOf(tint));
+                LinearLayout.LayoutParams ilp = new LinearLayout.LayoutParams(Ui.dp(this, 12), Ui.dp(this, 12));
+                ilp.topMargin = Ui.dp(this, 1);
+                cell.addView(iv, ilp);
+            }
+            cell.setOnClickListener(v -> { calSelected = (Calendar) day.clone(); refreshContent(); });
+            weekRow.addView(cell, new LinearLayout.LayoutParams(0, Ui.dp(this, 46), 1));
+        }
+        col.addView(Ui.vspace(this, 4));
+        col.addView(legendRow());
+        col.addView(Ui.vspace(this, 6));
+
+        Calendar sel = calSelected != null ? calSelected : today;
+        LinearLayout dc = Ui.card(this, 12);
+        dc.addView(Ui.tv(this, sel.get(Calendar.YEAR) + "年" + (sel.get(Calendar.MONTH) + 1) + "月" + sel.get(Calendar.DAY_OF_MONTH) + "日 星期" + SkyData.WEEKDAYS[sel.get(Calendar.DAY_OF_WEEK) - 1], 13, Ui.ink(this), Typeface.BOLD));
+        dc.addView(Ui.vspace(this, 4));
+        if (SkyData.isSpecial(sel)) {
+            String map = SkyData.mapOf(sel);
+            String loc = SkyData.locationOf(map, sel);
+            dc.addView(detailLine("碎石", SkyData.stoneType(sel)));
+            dc.addView(detailLine("地图", map));
+            if (!loc.isEmpty()) dc.addView(detailLine("地点", loc));
+            dc.addView(detailLine("坠落", SkyData.fallTimesDisplay(sel)));
+        } else dc.addView(detailLine("碎石", "今日无碎石"));
+        dc.addView(detailLine("大蜡烛", join(SkyData.candleMaps(sel), " · ")));
+        dc.addView(detailLine("任务地图", SkyData.rotationMap(sel)));
+        String magic = SkyData.dailyMagic(sel);
+        if (!magic.isEmpty()) dc.addView(detailLine("免费魔法", magic));
+        List<String> evs = SkyData.eventsForDate(sel);
+        if (!evs.isEmpty()) dc.addView(detailLine("活动", join(evs, " · ")));
+        col.addView(dc);
+        col.addView(Ui.vspace(this, 8));
+
+        LinearLayout eh = Ui.row(this);
+        eh.addView(Icon.view(this, R.drawable.ic_clock, 14, Ui.blue(this)));
+        eh.addView(Ui.hspace(this, 6));
+        eh.addView(Ui.tv(this, "活动倒计时", 12, Ui.ink2(this), Typeface.BOLD));
+        col.addView(eh);
+        col.addView(Ui.vspace(this, 4));
+        for (SkyData.EventStatus e : SkyData.buildEvents()) {
+            LinearLayout row = Ui.row(this);
+            row.setPadding(Ui.dp(this, 10), Ui.dp(this, 7), Ui.dp(this, 10), Ui.dp(this, 7));
+            row.setBackground(Ui.round(this, Ui.withAlpha(Ui.surface2(this), settings.opacity), 12));
+            row.addView(Icon.view(this, eventIcon(e.name), 17, e.ongoing ? Ui.green(this) : Ui.blue(this)));
+            row.addView(Ui.hspace(this, 8));
+            LinearLayout left = Ui.col(this);
+            left.addView(Ui.tv(this, e.name, 12, Ui.ink(this), Typeface.BOLD));
+            if (e.desc != null && !e.desc.isEmpty()) left.addView(Ui.tv(this, e.desc, 10, Ui.ink2(this)));
+            row.addView(left, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1));
+            LinearLayout right = Ui.col(this);
+            right.setGravity(Gravity.END);
+            if (e.status != null && !e.status.isEmpty()) right.addView(Ui.tv(this, e.status, 10, e.ongoing ? Ui.green(this) : Ui.blue(this), Typeface.BOLD));
+            if (e.countdown != null && !e.countdown.isEmpty()) {
+                TextView ct = Ui.tv(this, e.countdown, 11, Ui.ink(this), Typeface.BOLD);
+                right.addView(ct);
+                if (e.nextTarget > 0) { liveCountdowns.add(ct); liveCountdownTargets.add(e.nextTarget); liveCountdownIsEnd.add(e.countdownIsEnd); }
+            }
+            row.addView(right);
+            col.addView(row);
+            col.addView(Ui.vspace(this, 5));
+        }
+        return col;
+    }
+
+    private int dayEventIcon(Calendar day) {
+        if (SkyData.isSpecial(day)) return "黑石".equals(SkyData.stoneType(day)) ? R.drawable.ic_storm : R.drawable.ic_fireworks;
+        List<String> evs = SkyData.eventsForDate(day);
+        if (!evs.isEmpty()) {
+            for (String e : evs) {
+                if (e.contains("复刻")) return R.drawable.ic_travel;
+                if (e.contains("烟花")) return R.drawable.ic_fireworks;
+                if (e.contains("太空站")) return R.drawable.ic_rocket;
+                if (e.contains("暴风眼")) return R.drawable.ic_storm;
+            }
+            return R.drawable.ic_spark;
+        }
+        return 0;
+    }
+
+    private LinearLayout legendRow() {
+        LinearLayout row = Ui.row(this);
+        row.setPadding(0, Ui.dp(this, 2), 0, Ui.dp(this, 2));
+        int[][] legends = {{R.drawable.ic_storm, 0xFF64748B}, {R.drawable.ic_fireworks, 0xFFFF5A52}, {R.drawable.ic_travel, 0xFF059669}, {R.drawable.ic_rocket, 0xFF7C3AED}, {R.drawable.ic_spark, Ui.orange(this)}};
+        String[] names = {"黑石", "红石", "复刻", "太空站", "其他"};
+        for (int i = 0; i < legends.length; i++) {
+            row.addView(Icon.view(this, legends[i][0], 10, legends[i][1]));
+            row.addView(Ui.hspace(this, 2));
+            row.addView(Ui.tv(this, names[i], 9, Ui.ink2(this)));
+            if (i < legends.length - 1) row.addView(Ui.hspace(this, 7));
+        }
+        return row;
+    }
+
+    private int eventIcon(String name) {
+        if (name.contains("复刻")) return R.drawable.ic_travel;
+        if (name.contains("烟花")) return R.drawable.ic_fireworks;
+        if (name.contains("演唱会")) return R.drawable.ic_music;
+        if (name.contains("太空站")) return R.drawable.ic_rocket;
+        if (name.contains("天气")) return R.drawable.ic_weather;
+        if (name.contains("日落")) return R.drawable.ic_sunset;
+        if (name.contains("贝壳")) return R.drawable.ic_shell;
+        if (name.contains("干饭")) return R.drawable.ic_bowl;
+        if (name.contains("暴风眼")) return R.drawable.ic_storm;
+        if (name.contains("绿光")) return R.drawable.ic_glow;
+        if (name.contains("染料")) return R.drawable.ic_flower;
+        return R.drawable.ic_clock;
+    }
+
+    private LinearLayout detailLine(String k, String v) {
+        LinearLayout row = Ui.row(this);
+        row.setPadding(0, Ui.dp(this, 2), 0, Ui.dp(this, 2));
+        TextView kl = Ui.tv(this, k, 11, Ui.ink2(this));
+        kl.setWidth(Ui.dp(this, 54));
+        row.addView(kl);
+        row.addView(Ui.tv(this, v == null ? "" : v, 12, Ui.ink(this), Typeface.BOLD), new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1));
+        return row;
+    }
+
+    private String join(List<String> list, String sep) {
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < list.size(); i++) { if (i > 0) sb.append(sep); sb.append(list.get(i)); }
+        return sb.toString();
+    }
+
+    // ================================================================ TAB TASKS
+    private View buildTasksTab() {
+        LinearLayout col = Ui.col(this);
+        col.addView(Ui.tv(this, "任务列表", 16, Ui.ink(this), Typeface.BOLD));
+        col.addView(Ui.tv(this, "直接在框里填写，勾选完成；自动保存到本机。", 10, Ui.ink2(this)));
+        col.addView(Ui.vspace(this, 6));
+        List<Prefs.TaskItem> tasks = Prefs.tasks(this);
+        for (int i = 0; i < 4; i++) {
+            final int idx = i;
+            Prefs.TaskItem t = tasks.get(i);
+            LinearLayout card = Ui.row(this);
+            card.setPadding(Ui.dp(this, 6), Ui.dp(this, 3), Ui.dp(this, 6), Ui.dp(this, 3));
+            card.setBackground(Ui.round(this, Ui.withAlpha(Ui.surface2(this), settings.opacity), 14));
+            CheckBox cb = new CheckBox(this);
+            cb.setChecked(t.done);
+            cb.setButtonTintList(android.content.res.ColorStateList.valueOf(Ui.blue(this)));
+            cb.setOnCheckedChangeListener((b, checked) -> {
+                b.performHapticFeedback(android.view.HapticFeedbackConstants.VIRTUAL_KEY);
+                List<Prefs.TaskItem> list = Prefs.tasks(this);
+                list.get(idx).done = checked;
+                Prefs.saveTasks(this, list);
+            });
+            card.addView(cb);
+            EditText et = new EditText(this);
+            et.setHint("任务 " + (i + 1));
+            et.setText(t.text);
+            et.setTextSize(13);
+            et.setTextColor(Ui.ink(this));
+            et.setHintTextColor(Ui.ink2(this));
+            et.setBackground(null);
+            et.setSingleLine(true);
+            et.setPadding(0, Ui.dp(this, 6), 0, Ui.dp(this, 6));
+            et.addTextChangedListener(new android.text.TextWatcher() {
+                @Override public void beforeTextChanged(CharSequence cs, int st, int c, int a) {}
+                @Override public void onTextChanged(CharSequence cs, int st, int b, int c) {}
+                @Override public void afterTextChanged(android.text.Editable e) {
+                    List<Prefs.TaskItem> list = Prefs.tasks(OverlayService.this);
+                    list.get(idx).text = e.toString();
+                    Prefs.saveTasks(OverlayService.this, list);
+                }
+            });
+            card.addView(et, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1));
+            col.addView(card);
+            col.addView(Ui.vspace(this, 6));
+        }
+        return col;
+    }
+
+
+    // ================================================================ TAB NOTES
+    private View buildNotesTab() {
+        LinearLayout col = Ui.col(this);
+        LinearLayout head = Ui.row(this);
+        head.addView(Ui.tv(this, "备忘录", 16, Ui.ink(this), Typeface.BOLD), new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1));
+        LinearLayout add = Ui.row(this);
+        add.setPadding(Ui.dp(this, 8), Ui.dp(this, 5), Ui.dp(this, 8), Ui.dp(this, 5));
+        add.setBackground(Ui.pressable(this, Ui.round(this, Ui.orangeSoft(this), 11), 11));
+        add.setOnTouchListener(Ui.pressTouch());
+        add.addView(Icon.view(this, R.drawable.ic_plus, 13, Ui.orange(this)));
+        add.addView(Ui.hspace(this, 4));
+        add.addView(Ui.tv(this, "新建", 11, Ui.orange(this), Typeface.BOLD));
+        add.setOnClickListener(v -> editNote(null));
+        head.addView(add);
+        col.addView(head);
+        col.addView(Ui.vspace(this, 8));
+        List<Prefs.Note> notes = Prefs.notes(this);
+        if (notes.isEmpty()) {
+            LinearLayout empty = Ui.card(this, 16);
+            empty.addView(Ui.tv(this, "还没有备忘录", 13, Ui.ink(this), Typeface.BOLD));
+            empty.addView(Ui.tv(this, "记录光遇日常、跑图路线、好友名单…", 10, Ui.ink2(this)));
+            col.addView(empty);
+        } else {
+            java.util.Collections.sort(notes, (a, b) -> Long.compare(b.updatedAt, a.updatedAt));
+            for (Prefs.Note n : notes) {
+                LinearLayout card = Ui.card(this, 12);
+                card.setBackground(Ui.round(this, Ui.paper(this), 14));
+                card.addView(Ui.tv(this, n.title == null || n.title.isEmpty() ? "无标题" : n.title, 14, Ui.ink(this), Typeface.BOLD));
+                String preview = n.body == null ? "" : n.body.replace("\n", " ");
+                if (preview.length() > 60) preview = preview.substring(0, 60) + "…";
+                card.addView(Ui.tv(this, preview, 10, Ui.ink2(this)));
+                card.addView(Ui.vspace(this, 4));
+                LinearLayout actions = Ui.row(this);
+                LinearLayout edit = Ui.iconTextRow(this, R.drawable.ic_edit, "编辑", Ui.blue(this), 11);
+                edit.setPadding(Ui.dp(this, 6), Ui.dp(this, 4), Ui.dp(this, 6), Ui.dp(this, 4));
+                edit.setBackground(Ui.pressable(this, Ui.round(this, 0, 10), 10));
+                edit.setOnClickListener(v -> { v.performHapticFeedback(android.view.HapticFeedbackConstants.VIRTUAL_KEY); editNote(n); });
+                actions.addView(edit);
+                actions.addView(Ui.hspace(this, 14));
+                LinearLayout del = Ui.iconTextRow(this, R.drawable.ic_trash, "删除", Ui.red(this), 11);
+                del.setPadding(Ui.dp(this, 6), Ui.dp(this, 4), Ui.dp(this, 6), Ui.dp(this, 4));
+                del.setBackground(Ui.pressable(this, Ui.round(this, 0, 10), 10));
+                del.setOnClickListener(v -> { v.performHapticFeedback(android.view.HapticFeedbackConstants.VIRTUAL_KEY); confirmDeleteNote(n); });
+                actions.addView(del);
+                card.addView(actions);
+                col.addView(card);
+                col.addView(Ui.vspace(this, 8));
+            }
+        }
+        return col;
+    }
+
+    private void editNote(Prefs.Note existing) {
+        LinearLayout box = Ui.col(this);
+        EditText title = new EditText(this);
+        title.setHint("标题");
+        title.setText(existing != null ? existing.title : "");
+        title.setTextSize(16);
+        title.setTextColor(Ui.ink(this));
+        title.setHintTextColor(Ui.ink2(this));
+        title.setBackground(null);
+        box.addView(title);
+        EditText body = new EditText(this);
+        body.setHint("内容…");
+        body.setText(existing != null ? existing.body : "");
+        body.setTextSize(13);
+        body.setTextColor(Ui.ink(this));
+        body.setHintTextColor(Ui.ink2(this));
+        body.setBackground(null);
+        body.setMinLines(4);
+        body.setGravity(Gravity.TOP);
+        body.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE);
+        box.addView(body);
+        showPrompt(existing == null ? "新建备忘录" : "编辑备忘录", box, "保存", "取消", () -> {
+            List<Prefs.Note> list = Prefs.notes(this);
+            Prefs.Note n;
+            if (existing != null) {
+                n = existing;
+                for (Prefs.Note x : list) if (x.id.equals(existing.id)) { n = x; break; }
+            } else { n = new Prefs.Note(); n.id = Prefs.newId(); list.add(n); }
+            n.title = title.getText().toString().trim();
+            n.body = body.getText().toString();
+            n.updatedAt = System.currentTimeMillis();
+            if (n.title.isEmpty() && n.body.trim().isEmpty()) list.remove(n);
+            Prefs.saveNotes(this, list);
+            refreshContent();
+        });
+    }
+
+    private void confirmDeleteNote(Prefs.Note n) {
+        LinearLayout box = Ui.col(this);
+        box.addView(Ui.tv(this, "确定删除「" + (n.title == null || n.title.isEmpty() ? "无标题" : n.title) + "」吗？", 12, Ui.ink2(this)));
+        showPrompt("删除备忘录", box, "删除", "取消", () -> {
+            List<Prefs.Note> list = Prefs.notes(this);
+            list.removeIf(x -> x.id.equals(n.id));
+            Prefs.saveNotes(this, list);
+            refreshContent();
+        });
+    }
+
+    // ================================================================ TAB WINGS
+    private View buildWingsTab() {
+        LinearLayout col = Ui.col(this);
+        col.addView(Ui.tv(this, "光翼查询", 16, Ui.ink(this), Typeface.BOLD));
+        col.addView(Ui.tv(this, "按 Cloudflare 主线 → 国内备用 → 旧接口 自动尝试。", 10, Ui.ink2(this)));
+        col.addView(Ui.vspace(this, 8));
+        LinearLayout inputRow = Ui.row(this);
+        EditText pid = new EditText(this);
+        pid.setHint("角色短 ID");
+        pid.setText(Prefs.pid(this));
+        pid.setTextSize(13);
+        pid.setTextColor(Ui.ink(this));
+        pid.setHintTextColor(Ui.ink2(this));
+        pid.setBackground(Ui.roundStroke(this, Ui.surface2(this), Ui.divider(this), 12));
+        pid.setPadding(Ui.dp(this, 10), Ui.dp(this, 8), Ui.dp(this, 10), Ui.dp(this, 8));
+        pid.setSingleLine(true);
+        pid.addTextChangedListener(new android.text.TextWatcher() {
+            @Override public void beforeTextChanged(CharSequence s2, int a, int b, int d2) {}
+            @Override public void onTextChanged(CharSequence s2, int a, int b, int d2) {}
+            @Override public void afterTextChanged(android.text.Editable s2) {
+                try { Prefs.savePid(OverlayService.this, s2.toString().trim()); } catch (Exception ignored) {}
+            }
+        });
+        inputRow.addView(pid, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1));
+        inputRow.addView(Ui.hspace(this, 6));
+        LinearLayout queryBtn = Ui.row(this);
+        queryBtn.setPadding(Ui.dp(this, 10), Ui.dp(this, 9), Ui.dp(this, 10), Ui.dp(this, 9));
+        queryBtn.setBackground(Ui.pressable(this, Ui.round(this, Ui.blue(this), 12), 12));
+        queryBtn.addView(Icon.view(this, R.drawable.ic_search, 14, Color.WHITE));
+        queryBtn.addView(Ui.hspace(this, 4));
+        queryBtn.addView(Ui.tv(this, "查询", 12, Color.WHITE, Typeface.BOLD));
+        queryBtn.setOnClickListener(v -> {
+            String id = pid.getText().toString().trim();
+            if (id.isEmpty()) { toast("请输入角色短 ID"); return; }
+            Prefs.savePid(this, id);
+            wingsLoading = true; wingsStatusText = "正在查询（自动切换线路）…"; refreshContent();
+            WingsClient.query(this, id, (html, raw, ok, error, line) -> handler.post(() -> {
+                wingsLoading = false;
+                if (ok) {
+                    wingsStatusText = "查询成功" + (line.isEmpty() ? "" : " · " + line) + " · 已缓存";
+                    wingsHtmlCache = html;
+                } else wingsStatusText = "查询失败：" + error;
+                if (expanded && contentHost != null) refreshContent();
+            }));
+        });
+        inputRow.addView(queryBtn);
+        col.addView(inputRow);
+        col.addView(Ui.vspace(this, 6));
+        if (!wingsStatusText.isEmpty()) col.addView(Ui.tv(this, wingsStatusText, 10, Ui.ink2(this)));
+        if (wingsLoading) {
+            LinearLayout loading = Ui.card(this, 12);
+            loading.addView(Ui.tv(this, "查询中，请稍候…", 12, Ui.ink2(this)));
+            col.addView(loading);
+        }
+        String html = wingsHtmlCache;
+        if (html == null) {
+            String cached = Prefs.wings(this);
+            if (!cached.isEmpty()) try { html = new org.json.JSONObject(cached).optString("html"); } catch (Exception ignored) {}
+        }
+        if (html != null && !html.isEmpty()) col.addView(renderWingsHtml(html));
+        return col;
+    }
+
+    private View renderWingsHtml(String html) {
+        LinearLayout col = Ui.col(this);
+        String stripped = html.replace("<div class='rowitem'>", "\nROW:").replace("</div>", "\n")
+                .replace("<h2>", "\nH2:").replace("<h3>", "\nH3:").replace("</h3>", "")
+                .replace("<b>", "").replace("</b>", "").replace("</span>", " | ").replace("<span class='ok'>", "").replace("<span class='miss'>", "").replace("<span>", "");
+        for (String r : stripped.split("\n")) {
+            r = r.replaceAll("<[^>]+>", "").trim();
+            if (r.isEmpty()) continue;
+            r = r.replace("&amp;", "&").replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", "\"").trim();
+            if (r.startsWith("H2:")) {
+                LinearLayout h = Ui.row(this);
+                h.addView(Icon.view(this, R.drawable.ic_wings, 16, Ui.blue(this)));
+                h.addView(Ui.hspace(this, 6));
+                h.addView(Ui.tv(this, r.substring(3).trim(), 14, Ui.ink(this), Typeface.BOLD));
+                col.addView(h); col.addView(Ui.vspace(this, 4));
+            } else if (r.startsWith("H3:")) {
+                TextView t = Ui.tv(this, r.substring(3).trim(), 12, Ui.blue(this), Typeface.BOLD);
+                t.setPadding(0, Ui.dp(this, 8), 0, Ui.dp(this, 3));
+                col.addView(t);
+            } else if (r.startsWith("ROW:")) {
+                String row = r.substring(4).trim();
+                LinearLayout rr = Ui.row(this);
+                rr.setPadding(Ui.dp(this, 8), Ui.dp(this, 4), Ui.dp(this, 8), Ui.dp(this, 4));
+                rr.setBackground(Ui.round(this, Ui.withAlpha(Ui.surface2(this), settings.opacity), 8));
+                boolean collected = row.contains("已收集");
+                rr.addView(Icon.view(this, collected ? R.drawable.ic_check : R.drawable.ic_close, 12, collected ? Ui.green(this) : Ui.ink2(this)));
+                rr.addView(Ui.hspace(this, 6));
+                rr.addView(Ui.tv(this, row.replace("|", " · "), 11, Ui.ink(this)), new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1));
+                col.addView(rr); col.addView(Ui.vspace(this, 3));
+            } else {
+                LinearLayout card = Ui.card(this, 8);
+                card.setBackground(Ui.round(this, Ui.withAlpha(Ui.surface2(this), settings.opacity), 12));
+                card.addView(Ui.tv(this, r, 11, Ui.ink(this)));
+                col.addView(card); col.addView(Ui.vspace(this, 5));
+            }
+        }
+        return col;
+    }
+
+    // ================================================================ TAB HEIGHT
+    private View buildHeightTab() {
+        LinearLayout col = Ui.col(this);
+        col.addView(Ui.tv(this, "测身高", 16, Ui.ink(this), Typeface.BOLD));
+        col.addView(Ui.vspace(this, 8));
+        LinearLayout card = Ui.card(this, 12);
+        card.addView(Ui.tv(this, "屏幕识别", 13, Ui.ink(this), Typeface.BOLD));
+        card.addView(Ui.tv(this, "1. 在光遇中打开身高二维码\n2. 点下方按钮并授权屏幕捕获\n3. 3 秒后自动识别当前屏幕二维码", 10, Ui.ink2(this)));
+        card.addView(Ui.vspace(this, 8));
+        LinearLayout btns = Ui.row(this);
+        LinearLayout scan = Ui.row(this);
+        scan.setGravity(Gravity.CENTER);
+        scan.setPadding(0, Ui.dp(this, 9), 0, Ui.dp(this, 9));
+        scan.setBackground(Ui.round(this, Ui.blue(this), 12));
+        scan.addView(Icon.view(this, R.drawable.ic_height, 15, Color.WHITE));
+        scan.addView(Ui.hspace(this, 5));
+        scan.addView(Ui.tv(this, heightScanning ? "识别中…" : "识别屏幕", 12, Color.WHITE, Typeface.BOLD));
+        scan.setOnClickListener(v -> {
+            if (heightScanning) return;
+            heightScanning = true; heightStatusText = "正在打开屏幕捕获授权…"; refreshContent();
+            Intent i = new Intent(this, CaptureActivity.class);
+            i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            startActivity(i);
+            pollCaptureReady(0);
+        });
+        btns.addView(scan, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1));
+        btns.addView(Ui.hspace(this, 6));
+        LinearLayout paste = Ui.row(this);
+        paste.setGravity(Gravity.CENTER);
+        paste.setPadding(0, Ui.dp(this, 9), 0, Ui.dp(this, 9));
+        paste.setBackground(Ui.round(this, Ui.withAlpha(Ui.surface2(this), settings.opacity), 12));
+        paste.addView(Ui.tv(this, "手动粘贴", 12, Ui.ink(this), Typeface.BOLD));
+        paste.setOnClickListener(v -> showManualHeightDialog());
+        btns.addView(paste, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1));
+        card.addView(btns);
+        card.addView(Ui.vspace(this, 8));
+        card.addView(Ui.tv(this, heightStatusText, 10, Ui.ink2(this)));
+        col.addView(card);
+        col.addView(Ui.vspace(this, 8));
+        if (heightResult != null) {
+            LinearLayout rc = Ui.card(this, 12);
+            rc.setBackground(Ui.round(this, Ui.blueSoft(this), 14));
+            rc.addView(Ui.tv(this, "测量结果", 11, Ui.ink2(this), Typeface.BOLD));
+            rc.addView(Ui.tv(this, heightResult.current, 24, Ui.blue(this), Typeface.BOLD));
+            rc.addView(Ui.tv(this, "号数 " + heightResult.currentNum, 10, Ui.ink2(this)));
+            rc.addView(Ui.vspace(this, 6));
+            rc.addView(detailLine("最高", heightResult.max + "（" + heightResult.maxNum + "）"));
+            rc.addView(detailLine("最低", heightResult.min + "（" + heightResult.minNum + "）"));
+            if (heightResult.roleId != null) rc.addView(detailLine("角色 ID", heightResult.roleId));
+            rc.addView(detailLine("scale", String.valueOf(heightResult.scale)));
+            rc.addView(detailLine("height", String.valueOf(heightResult.height)));
+            col.addView(rc); col.addView(Ui.vspace(this, 8));
+        }
+        LinearLayout gh = Ui.row(this);
+        gh.addView(Icon.view(this, R.drawable.ic_info, 14, Ui.orange(this)));
+        gh.addView(Ui.hspace(this, 6));
+        gh.addView(Ui.tv(this, "操作指引", 12, Ui.ink2(this), Typeface.BOLD));
+        col.addView(gh); col.addView(Ui.vspace(this, 4));
+        String[][] steps = {
+                {"1", "点开设置", "进入游戏后，点击屏幕上的设置按钮，打开设置面板。", "a.webp"},
+                {"2", "点击更多", "在设置面板中找到「更多」选项并点击，进入扩展功能页。", "b.webp"},
+                {"3", "找到线下活动外观二维码", "在更多功能中找到「线下活动外观二维码」入口，点击进入。", "c.webp"},
+                {"4", "截图二维码上传", "等待二维码加载完成后截图保存，回到本页点击「识别屏幕」即可读取身高数据。", "d.webp"}
+        };
+        for (String[] s : steps) {
+            LinearLayout step = Ui.card(this, 10);
+            step.addView(Ui.tv(this, s[0] + ". " + s[1], 13, Ui.ink(this), Typeface.BOLD));
+            step.addView(Ui.tv(this, s[2], 10, Ui.ink2(this)));
+            step.addView(Ui.vspace(this, 6));
+            ImageView iv = new ImageView(this);
+            iv.setAdjustViewBounds(true);
+            iv.setScaleType(ImageView.ScaleType.FIT_CENTER);
+            try (java.io.InputStream is = getAssets().open(s[3])) {
+                Bitmap bmp = BitmapFactory.decodeStream(is);
+                if (bmp != null) iv.setImageBitmap(bmp);
+            } catch (Exception ignored) {}
+            step.addView(iv, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+            col.addView(step); col.addView(Ui.vspace(this, 8));
+        }
+        return col;
+    }
+
+    private void pollCaptureReady(int attempt) {
+        ScreenCaptureService svc = ScreenCaptureService.get();
+        if (svc != null && svc.hasProjection()) {
+            // hide EVERYTHING of ours so the QR code on screen is not covered
+            hideAllOverlaysForCapture();
+            toast("已隐藏悬浮窗，请展示二维码");
+            handler.postDelayed(this::doCaptureDecode, 3000);
+            return;
+        }
+        if (attempt > 40) { heightScanning = false; heightStatusText = "未获得屏幕捕获授权，请重试"; refreshContent(); return; }
+        handler.postDelayed(() -> pollCaptureReady(attempt + 1), 200);
+    }
+
+    private void doCaptureDecode() {
+        ScreenCaptureService svc = ScreenCaptureService.get();
+        if (svc == null || !svc.hasProjection()) {
+            heightScanning = false; heightStatusText = "屏幕捕获未就绪，请重试";
+            restoreOverlaysAfterCapture();
+            return;
+        }
+        svc.grab(bmp -> handler.post(() -> {
+            heightScanning = false;
+            if (bmp == null) heightStatusText = "未能获取屏幕画面，请重试";
+            else {
+                String qr = QrUtil.decode(bmp);
+                if (qr == null) heightStatusText = "未识别到二维码，请确保二维码清晰无遮挡，或使用手动粘贴";
+                else {
+                    try {
+                        HeightDecoder.Result r = HeightDecoder.decode(qr);
+                        heightResult = r;
+                        Prefs.saveLastHeight(this, r.current + "|" + r.max + "|" + r.min + "|" + r.roleId + "|" + r.scale + "|" + r.height);
+                        heightStatusText = "识别成功" + (r.roleId != null ? " · 角色 ID " + r.roleId : "");
+                    } catch (Exception e) { heightStatusText = "解析失败：" + e.getMessage(); }
+                }
+            }
+            try { svc.releaseProjection(); } catch (Exception ignored) {}
+            stopService(new Intent(this, ScreenCaptureService.class));
+            restoreOverlaysAfterCapture();
+        }));
+    }
+
+    /** Temporarily remove every overlay window of ours (ball, panel, quick balls, mini card, prompts). */
+    private void hideAllOverlaysForCapture() {
+        if (overlaysHidden) return;
+        overlaysHidden = true;
+        wasExpandedBeforeHide = expanded;
+        dismissPrompt();
+        dismissMiniCard();
+        if (ballView != null) { try { wm.removeView(ballView); } catch (Exception ignored) {} }
+        if (panelView != null) { try { wm.removeView(panelView); } catch (Exception ignored) {} }
+        // CRITICAL: reset internal state, otherwise expand() early-returns and the panel never comes back
+        ballView = null;
+        panelView = null;
+        expanded = false;
+        if (autoCollapseRunnable != null) { handler.removeCallbacks(autoCollapseRunnable); autoCollapseRunnable = null; }
+        hideQuickBalls(false);
+        stopTick();
+        heightScanning = true;
+    }
+
+    /** Restore windows after screen capture finished. */
+    private void restoreOverlaysAfterCapture() {
+        if (!overlaysHidden) {
+            if (expanded) refreshContent();
+            return;
+        }
+        overlaysHidden = false;
+        heightScanning = false;
+        syncQuickBalls();
+        if (wasExpandedBeforeHide) {
+            wasExpandedBeforeHide = false;
+            if (!expanded) expand(); else refreshContent();
+        } else if (ballView == null && !expanded) {
+            showBall();
+        }
+    }
+
+    // ================================================================ QUICK FLOATING BALLS
+    /** Rebuild independent quick balls from persisted quick actions. */
+    private String quickBallsSignature() {
+        StringBuilder sb = new StringBuilder();
+        sb.append(Math.round(settings.quickBallSizeDp)).append('|').append(settings.quickBallStyle).append(';');
+        for (Prefs.QuickAction qa : Prefs.quickActions(this)) {
+            if (!qa.floating) continue;
+            sb.append(qa.id).append('|').append(qa.icon).append('|')
+              .append(Math.round(qa.fx * 100)).append('|').append(Math.round(qa.fy * 100)).append(';');
+        }
+        return sb.toString();
+    }
+
+    private void syncQuickBalls() {
+        String sig = quickBallsSignature();
+        if (sig.equals(lastQuickSig) && !quickBallViews.isEmpty()) return; // nothing changed — never flash
+        String oldSig = lastQuickSig;
+        lastQuickSig = sig;
+        if (overlaysHidden) { hideQuickBalls(false); return; }
+
+        // Remove balls that are gone or changed (by id), keep unchanged ones in place —
+        // toggling one ball must never flash the others.
+        java.util.Set<String> keep = new java.util.HashSet<>();
+        List<Prefs.QuickAction> floating = new ArrayList<>();
+        for (Prefs.QuickAction qa : Prefs.quickActions(this)) if (qa.floating) { floating.add(qa); keep.add(qa.id); }
+        int removed = 0;
+        for (int i = quickBallIds.size() - 1; i >= 0; i--) {
+            String id = quickBallIds.get(i);
+            View v = quickBallViews.get(i);
+            if (!keep.contains(id)) {
+                removed++;
+                final View rv = v;
+                rv.animate().alpha(0f).scaleX(0.4f).scaleY(0.4f).setDuration(140)
+                        .withEndAction(() -> { try { wm.removeView(rv); } catch (Exception ignored) {} }).start();
+                quickBallViews.remove(i);
+                quickBallParams.remove(i);
+                quickBallIds.remove(i);
+            } else {
+                // existing ball: check whether its look/position changed
+                Prefs.QuickAction qa = null;
+                for (Prefs.QuickAction f : floating) if (f.id.equals(id)) { qa = f; break; }
+                boolean same = qa != null && oldSig != null && ballSigMatches(qa, oldSig, sig);
+                if (!same) {
+                    removed++;
+                    final View rv = v;
+                    rv.animate().alpha(0f).scaleX(0.4f).scaleY(0.4f).setDuration(120)
+                            .withEndAction(() -> { try { wm.removeView(rv); } catch (Exception ignored) {} }).start();
+                    quickBallViews.remove(i);
+                    quickBallParams.remove(i);
+                    quickBallIds.remove(i);
+                }
+            }
+        }
+        if (removed == 0 && quickBallViews.size() == floating.size()) return; // pure add or no-op
+        int auto = 0, qi = 0;
+        for (Prefs.QuickAction qa : floating) {
+            if (quickBallIds.contains(qa.id)) { qi++; continue; }
+            float fx = qa.fx, fy = qa.fy;
+            if (fx < 0 || fy < 0) { fx = 0.86f; fy = 0.30f + auto * 0.09f; auto++; }
+            addQuickBall(qa, fx, fy, qi * 40);
+            qi++;
+        }
+    }
+
+    /** Whether this ball's visual signature is identical between two global signatures. */
+    private boolean ballSigMatches(Prefs.QuickAction qa, String oldSig, String newSig) {
+        // quickBallsSignature format: global(2 tokens);id|icon|fx|fy;...
+        String[] a = oldSig.split(";", 2), b = newSig.split(";", 2);
+        if (a.length < 2 || b.length < 2 || !a[0].equals(b[0])) return false;
+        String needle = qa.id + "|" + (qa.icon == null ? "" : qa.icon) + "|"
+                + Math.round(qa.fx * 100) + "|" + Math.round(qa.fy * 100) + ";";
+        // present in both ⇒ unchanged for this ball
+        return a[1].contains(needle) && b[1].contains(needle);
+    }
+
+    private void hideQuickBalls() { hideQuickBalls(true); }
+
+    private void hideQuickBalls(boolean animate) {
+        for (View v : quickBallViews) {
+            if (animate) {
+                v.animate().alpha(0f).scaleX(0.4f).scaleY(0.4f).setDuration(140)
+                        .withEndAction(() -> { try { wm.removeView(v); } catch (Exception ignored) {} }).start();
+            } else {
+                try { wm.removeView(v); } catch (Exception ignored) {}
+            }
+        }
+        quickBallViews.clear();
+        quickBallParams.clear();
+        quickBallIds.clear();
+        lastQuickSig = null;
+    }
+
+    private int[] quickBallColors() {
+        int style = settings.quickBallStyle < 0 ? settings.ballStyle : settings.quickBallStyle;
+        switch (style % 5) {
+            case 1: return new int[]{0xFF34C759, 0xFF1E9E48, 0xFF127A36};
+            case 2: return new int[]{0xFFFF9F0A, 0xFFE07A06, 0xFFB55F00};
+            case 3: return new int[]{0xFFBF5AF2, 0xFF8E36C9, 0xFF6820A0};
+            case 4: return new int[]{0xFF3A3A3C, 0xFF222224, 0xFF111112};
+            default: {
+                int base = settings.accentColor;
+                return new int[]{Ui.blend(base, 0xFFFFFFFF, 0.18f), base, Ui.blend(base, 0xFF000000, 0.36f)};
+            }
+        }
+    }
+
+    private void addQuickBall(final Prefs.QuickAction qa, float fx, float fy, int staggerMs) {
+        int size = Ui.dp(this, settings.quickBallSizeDp);
+        FrameLayout root = new FrameLayout(this);
+        root.setElevation(Ui.dp(this, 6));
+        GradientDrawable bg = new GradientDrawable(GradientDrawable.Orientation.TL_BR, quickBallColors());
+        bg.setShape(GradientDrawable.OVAL);
+        View circle = new View(this);
+        circle.setBackground(bg);
+        root.addView(circle, new FrameLayout.LayoutParams(size, size));
+        GradientDrawable ring = new GradientDrawable();
+        ring.setShape(GradientDrawable.OVAL);
+        ring.setColor(Color.TRANSPARENT);
+        ring.setStroke(Ui.dp(this, 1.2f), 0x46FFFFFF);
+        View ringView = new View(this);
+        ringView.setBackground(ring);
+        int inset = Ui.dp(this, 2);
+        FrameLayout.LayoutParams rlp = new FrameLayout.LayoutParams(size - inset * 2, size - inset * 2);
+        rlp.setMargins(inset, inset, inset, inset);
+        root.addView(ringView, rlp);
+        ImageView icon = quickIconImage(qa, size);
+        int isz = Math.round(size * 0.46f);
+        FrameLayout.LayoutParams ilp = new FrameLayout.LayoutParams(isz, isz);
+        ilp.gravity = Gravity.CENTER;
+        root.addView(icon, ilp);
+
+        final WindowManager.LayoutParams lp = baseParams(WindowManager.LayoutParams.WRAP_CONTENT, WindowManager.LayoutParams.WRAP_CONTENT, false);
+        int px = (int) (fx * sw()), py = (int) (fy * sh());
+        lp.x = clamp(px, 0, Math.max(0, sw() - size));
+        lp.y = clamp(py, 0, Math.max(0, sh() - size));
+
+        root.setOnTouchListener(new View.OnTouchListener() {
+            float dx0, dy0;
+            int sx, sy;
+            boolean moved = false;
+            long t0 = 0;
+            @Override public boolean onTouch(View v, MotionEvent e) {
+                switch (e.getActionMasked()) {
+                    case MotionEvent.ACTION_DOWN:
+                        dx0 = e.getRawX(); dy0 = e.getRawY();
+                        sx = lp.x; sy = lp.y; moved = false; t0 = System.currentTimeMillis();
+                        v.animate().scaleX(0.9f).scaleY(0.9f).setDuration(80).start();
+                        return true;
+                    case MotionEvent.ACTION_MOVE: {
+                        float mx = e.getRawX() - dx0, my = e.getRawY() - dy0;
+                        if (!moved && (Math.abs(mx) > 6 || Math.abs(my) > 6)) {
+                            moved = true;
+                            v.animate().scaleX(1.06f).scaleY(1.06f).setDuration(110).start();
+                        }
+                        if (moved) {
+                            lp.x = clamp(sx + (int) mx, 0, Math.max(0, sw() - v.getWidth()));
+                            lp.y = clamp(sy + (int) my, 0, Math.max(0, sh() - v.getHeight()));
+                            try { wm.updateViewLayout(v, lp); } catch (Exception ignored) {}
+                        }
+                        return true;
+                    }
+                    case MotionEvent.ACTION_UP:
+                        v.animate().scaleX(1f).scaleY(1f).setDuration(150)
+                                .setInterpolator(new android.view.animation.OvershootInterpolator(2f)).start();
+                        v.performHapticFeedback(android.view.HapticFeedbackConstants.VIRTUAL_KEY);
+                        if (!moved && System.currentTimeMillis() - t0 < 350) {
+                            runQuickFloating(qa);
+                        } else if (moved) {
+                            saveQuickBallPos(qa.id, (float) lp.x / Math.max(1, sw()), (float) lp.y / Math.max(1, sh()));
+                            v.performHapticFeedback(android.view.HapticFeedbackConstants.CLOCK_TICK);
+                        }
+                        return true;
+                }
+                return false;
+            }
+        });
+
+        try {
+            wm.addView(root, lp);
+            root.setScaleX(0.4f); root.setScaleY(0.4f); root.setAlpha(0f);
+            root.animate().scaleX(1f).scaleY(1f).alpha(1f).setDuration(190)
+                    .setStartDelay(staggerMs)
+                    .setInterpolator(new android.view.animation.OvershootInterpolator(1.8f)).start();
+            quickBallViews.add(root);
+            quickBallParams.add(lp);
+            quickBallIds.add(qa.id);
+        } catch (Exception ignored) {}
+    }
+
+    /** When nothing is left to draw (main ball hidden, no quick balls), stop cleanly. */
+    private void stopServiceIfIdle() {
+        if (!settings.mainBallEnabled && !anyQuickFloating(this)) {
+            handler.postDelayed(this::stopSelf, 220);
+        }
+    }
+
+    /** Settings-row icon for a quick action: custom image, chosen builtin, or kind default. */
+    private View quickListIcon(Prefs.QuickAction q, int dp) {
+        String icon = q.icon == null ? "" : q.icon;
+        if (icon.startsWith("custom:")) {
+            try {
+                Bitmap bmp = BitmapFactory.decodeFile(icon.substring(7));
+                if (bmp != null) {
+                    ImageView iv = new ImageView(this);
+                    int sz = Ui.dp(this, dp);
+                    iv.setLayoutParams(new LinearLayout.LayoutParams(sz, sz));
+                    iv.setScaleType(ImageView.ScaleType.CENTER_CROP);
+                    iv.setImageDrawable(Ui.circleBitmap(Bitmap.createScaledBitmap(bmp, sz, sz, true)));
+                    return iv;
+                }
+            } catch (Throwable ignored) {}
+        }
+        if (!icon.isEmpty()) return Icon.view(this, ballIconResFor(icon), dp, Ui.blue(this));
+        return Icon.view(this, quickIcon(q.kind), dp, Ui.blue(this));
+    }
+
+    private void saveQuickBallPos(String id, float fx, float fy) {
+        List<Prefs.QuickAction> list = Prefs.quickActions(this);
+        for (Prefs.QuickAction q : list) {
+            if (q.id.equals(id)) { q.fx = fx; q.fy = fy; break; }
+        }
+        Prefs.saveQuickActions(this, list);
+    }
+
+    /** One tap on a quick ball: execute directly, or open a mini card. */
+    private void runQuickFloating(Prefs.QuickAction qa) {
+        if (qa.kind == null) return;
+        if (qa.kind.equals("daily")) { runDailyAction(); return; }
+        if (qa.kind.equals("card:tasks")) { openMiniCard("tasks"); return; }
+        if (qa.kind.equals("card:calendar")) { openMiniCard("calendar"); return; }
+        if (qa.kind.equals("calibrate")) { startCalibration(); return; }
+        if (qa.kind.startsWith("tab:")) {
+            if (!expanded) expand();
+            handler.postDelayed(() -> openTab(qa.kind.substring(4)), expanded ? 60 : 260);
+            return;
+        }
+        SkyAccessibilityService s = SkyAccessibilityService.get();
+        if (s == null) { toast("无障碍服务未开启"); return; }
+        if (qa.kind.equals("global:back")) s.globalBack();
+        else if (qa.kind.equals("global:home")) s.globalHome();
+        else if (qa.kind.equals("global:recents")) s.globalRecents();
+        else if (qa.kind.equals("global:notifications")) s.globalNotifications();
+    }
+
+    /** Small independent info card opened by a quick ball. */
+    private void openMiniCard(String kind) {
+        dismissMiniCard();
+        FrameLayout root = new FrameLayout(this);
+        GradientDrawable bg = new GradientDrawable();
+        boolean glass = android.os.Build.VERSION.SDK_INT >= 31;
+        bg.setColor(Ui.withAlpha(Ui.surface(this), glass ? Math.min(0.86f, Math.max(0.72f, settings.opacity)) : Math.max(0.90f, settings.opacity)));
+        bg.setCornerRadius(Ui.dp(this, 22));
+        bg.setStroke(Ui.dp(this, 1), Ui.dark(this) ? Ui.withAlpha(0xFFFFFFFF, 0.10f) : Ui.withAlpha(0xFFFFFFFF, 0.60f));
+        root.setBackground(bg);
+        root.setElevation(Ui.dp(this, 18));
+
+        LinearLayout col = Ui.col(this);
+        col.setPadding(Ui.dp(this, 14), Ui.dp(this, 12), Ui.dp(this, 14), Ui.dp(this, 12));
+        root.addView(col, new FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT));
+
+        LinearLayout head = Ui.row(this);
+        String title = "tasks".equals(kind) ? "今日任务" : "今日速览";
+        head.addView(Ui.tv(this, title, 15, Ui.ink(this), Typeface.BOLD), new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1));
+        ImageView close = Icon.view(this, R.drawable.ic_close, 18, Ui.ink2(this));
+        close.setOnClickListener(v -> dismissMiniCard());
+        head.addView(close);
+        col.addView(head);
+        View div = new View(this);
+        div.setBackgroundColor(Ui.withAlpha(Ui.divider(this), 0.8f));
+        col.addView(div, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, Ui.dp(this, 1)));
+        col.addView(Ui.vspace(this, 8));
+
+        if ("tasks".equals(kind)) {
+            List<Prefs.TaskItem> tasks = Prefs.tasks(this);
+            for (int i = 0; i < 4; i++) {
+                final int idx = i;
+                Prefs.TaskItem t = tasks.get(i);
+                LinearLayout row = Ui.row(this);
+                row.setPadding(0, Ui.dp(this, 5), 0, Ui.dp(this, 5));
+                CheckBox cb = new CheckBox(this);
+                cb.setChecked(t.done);
+                cb.setButtonTintList(android.content.res.ColorStateList.valueOf(Ui.blue(this)));
+                cb.setOnCheckedChangeListener((b, checked) -> {
+                    List<Prefs.TaskItem> list = Prefs.tasks(this);
+                    list.get(idx).done = checked;
+                    Prefs.saveTasks(this, list);
+                });
+                row.addView(cb);
+                row.addView(Ui.tv(this, t.text == null || t.text.isEmpty() ? "任务 " + (i + 1) + " · 未填写" : t.text, 13,
+                        t.text == null || t.text.isEmpty() ? Ui.ink2(this) : (t.done ? Ui.ink2(this) : Ui.ink(this))),
+                        new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1));
+                col.addView(row);
+            }
+            TextView goPanel = Ui.tv(this, "填写任务文字 · 打开任务页", 11, Ui.blue(this), Typeface.BOLD);
+            goPanel.setPadding(0, Ui.dp(this, 6), 0, Ui.dp(this, 2));
+            goPanel.setOnClickListener(v -> {
+                dismissMiniCard();
+                if (!expanded) expand();
+                handler.postDelayed(() -> openTab("tasks"), expanded ? 60 : 260);
+            });
+            col.addView(goPanel);
+        } else {
+            Calendar now = SkyData.chinaNow();
+            LinearLayout dateRow = Ui.row(this);
+            dateRow.addView(Ui.tv(this, (now.get(Calendar.MONTH) + 1) + "月" + now.get(Calendar.DAY_OF_MONTH) + "日 星期" + SkyData.WEEKDAYS[now.get(Calendar.DAY_OF_WEEK) - 1], 14, Ui.ink(this), Typeface.BOLD));
+            col.addView(dateRow);
+            col.addView(Ui.vspace(this, 6));
+            if (SkyData.isSpecial(now)) {
+                col.addView(miniLine("碎石", SkyData.stoneType(now) + " · " + SkyData.fallTimesDisplay(now)));
+                col.addView(miniLine("地图", SkyData.mapOf(now)));
+            } else {
+                col.addView(miniLine("碎石", "今日无碎石"));
+            }
+            col.addView(miniLine("大蜡烛", join(SkyData.candleMaps(now), " · ")));
+            col.addView(miniLine("任务地图", SkyData.rotationMap(now)));
+            String magic = SkyData.dailyMagic(now);
+            if (!magic.isEmpty()) col.addView(miniLine("免费魔法", magic));
+            col.addView(Ui.vspace(this, 6));
+            SkyData.TravelStatus ts = SkyData.travelStatus(now);
+            if (ts.ongoing) col.addView(miniLine("复刻", "进行中 · 离开 " + SkyData.fmtDT(ts.currentEnd)));
+            else col.addView(miniLine("复刻", "到达 " + SkyData.fmtDT(ts.nextStart)));
+        }
+
+        miniCard = root;
+        int w = Math.min(sw() - Ui.dp(this, 32), Ui.dp(this, 300));
+        miniCardParams = baseParams(w, WindowManager.LayoutParams.WRAP_CONTENT, false);
+        applyGlass(miniCardParams);
+        miniCardParams.x = clamp((sw() - w) / 2, 0, Math.max(0, sw() - w));
+        miniCardParams.y = Math.max(Ui.dp(this, 40), (int) (sh() * 0.22));
+        try { wm.addView(miniCard, miniCardParams); } catch (Exception ignored) {}
+        miniCard.setScaleX(0.88f); miniCard.setScaleY(0.88f); miniCard.setAlpha(0f);
+        miniCard.setTranslationY(Ui.dp(this, 14));
+        miniCard.animate().scaleX(1f).scaleY(1f).alpha(1f).translationY(0f).setDuration(230)
+                .setInterpolator(new android.view.animation.OvershootInterpolator(1.2f)).start();
+        // auto-dismiss after 12s to never block the view for long
+        final int gen = ++miniGen;
+        handler.postDelayed(() -> { if (gen == miniGen) dismissMiniCard(); }, 12000);
+    }
+
+    private LinearLayout miniLine(String k, String v) {
+        LinearLayout row = Ui.row(this);
+        row.setPadding(0, Ui.dp(this, 3), 0, Ui.dp(this, 3));
+        TextView kl = Ui.tv(this, k, 11, Ui.ink2(this));
+        kl.setWidth(Ui.dp(this, 56));
+        row.addView(kl);
+        row.addView(Ui.tv(this, v == null ? "" : v, 12, Ui.ink(this), Typeface.BOLD), new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1));
+        return row;
+    }
+
+    private void dismissMiniCard() {
+        miniGen++;
+        if (miniCard != null) {
+            View m = miniCard; miniCard = null;
+            m.animate().alpha(0f).scaleX(0.92f).scaleY(0.92f).setDuration(140)
+                    .withEndAction(() -> { try { wm.removeView(m); } catch (Exception ignored) {} }).start();
+        }
+    }
+
+    private void showManualHeightDialog() {
+        LinearLayout box = Ui.col(this);
+        EditText et = new EditText(this);
+        et.setHint("粘贴以 https://.../o= 开头的内容或 Base64 密文");
+        et.setTextSize(12);
+        et.setTextColor(Ui.ink(this));
+        et.setHintTextColor(Ui.ink2(this));
+        et.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE);
+        et.setMinLines(4);
+        et.setBackground(Ui.roundStroke(this, Ui.surface2(this), Ui.divider(this), 10));
+        box.addView(et);
+        showPrompt("手动粘贴身高二维码", box, "解析", "取消", () -> {
+            try {
+                HeightDecoder.Result r = HeightDecoder.decode(et.getText().toString());
+                heightResult = r;
+                Prefs.saveLastHeight(this, r.current + "|" + r.max + "|" + r.min + "|" + r.roleId + "|" + r.scale + "|" + r.height);
+                heightStatusText = "识别成功" + (r.roleId != null ? " · 角色 ID " + r.roleId : "");
+            } catch (Exception e) { heightStatusText = "解析失败：" + e.getMessage(); }
+            refreshContent();
+        });
+    }
+
+    // ================================================================ TAB SETTINGS
+    private View buildSettingsTab() {
+        LinearLayout col = Ui.col(this);
+        col.addView(Ui.tv(this, "设置", 16, Ui.ink(this), Typeface.BOLD));
+        col.addView(Ui.vspace(this, 6));
+
+        LinearLayout perm = Ui.card(this, 12);
+        perm.addView(Ui.tv(this, "权限与后台", 13, Ui.ink(this), Typeface.BOLD));
+        perm.addView(Ui.vspace(this, 4));
+        perm.addView(settingRow(R.drawable.ic_layers, "悬浮窗权限", android.provider.Settings.canDrawOverlays(this) ? "已授予" : "未授予 · 点击申请", () -> {
+            if (!android.provider.Settings.canDrawOverlays(this)) {
+                Intent i = new Intent(android.provider.Settings.ACTION_MANAGE_OVERLAY_PERMISSION, android.net.Uri.parse("package:" + getPackageName()));
+                i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                startActivity(i);
+            } else toast("悬浮窗权限已授予");
+        }));
+        perm.addView(settingRow(R.drawable.ic_tasks, "无障碍服务", accessibilityStatus(), this::openAccSettings));
+        perm.addView(settingRow(R.drawable.ic_refresh, "忽略电池优化", isIgnoringBattery() ? "已忽略 · 后台不会被清" : "未忽略 · 点击申请", this::requestIgnoreBattery));
+        perm.addView(settingRow(R.drawable.ic_bell, "通知权限", Build.VERSION.SDK_INT >= 33 ? "Android 13+ 需要（前台服务通知）" : "当前系统无需申请", () -> {
+            if (Build.VERSION.SDK_INT >= 33) {
+                Intent i = new Intent(android.provider.Settings.ACTION_APP_NOTIFICATION_SETTINGS);
+                i.putExtra(android.provider.Settings.EXTRA_APP_PACKAGE, getPackageName());
+                i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                startActivity(i);
+            }
+        }));
+        col.addView(perm);
+        col.addView(Ui.vspace(this, 8));
+
+        LinearLayout app = Ui.card(this, 12);
+        app.addView(Ui.tv(this, "外观", 13, Ui.ink(this), Typeface.BOLD));
+        app.addView(Ui.vspace(this, 4));
+        app.addView(settingRow(R.drawable.ic_moon, "主题", themeLabel(settings.themeMode), this::showThemeDialog));
+        app.addView(settingRow(R.drawable.ic_spark, "强调色", colorName(settings.accentColor), this::showAccentDialog));
+        app.addView(settingRow(R.drawable.ic_layers, "背景不透明度", Math.round(settings.opacity * 100) + "%", this::showOpacityDialog));
+        app.addView(settingRow(R.drawable.ic_info, "背景图片", settings.bgImage == null || settings.bgImage.isEmpty() ? "未设置" : "已设置", this::showBackgroundDialog));
+        app.addView(settingRow(R.drawable.ic_menu, "悬浮球图标", ballIconLabel(settings.ballIcon), this::showBallIconDialog));
+        app.addView(settingRow(R.drawable.ic_layers, "悬浮球样式", ballStyleLabel(settings.ballStyle), this::showBallStyleDialog));
+        col.addView(app);
+        col.addView(Ui.vspace(this, 8));
+
+
+        LinearLayout daily = Ui.card(this, 12);
+        daily.addView(Ui.tv(this, "每日任务（Shizuku 键值）", 13, Ui.ink(this), Typeface.BOLD));
+        daily.addView(Ui.tv(this, "状态：" + SkyShizukuKeySender.statusText() + "\n通过 Shizuku 挂载常驻虚拟键盘，向光遇发送真实左 Shift 键值（同 PC 版）。", 10, Ui.ink2(this)));
+        daily.addView(Ui.vspace(this, 6));
+        LinearLayout dr = Ui.row(this);
+        dr.addView(Ui.iconBtn(this, R.drawable.ic_play, "查看每日任务", true, v -> runDailyAction()), new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1));
+        dr.addView(Ui.hspace(this, 6));
+        dr.addView(Ui.iconBtn(this, R.drawable.ic_settings, "授权 Shizuku", false, v -> shizukuAuthorize()), new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1));
+        daily.addView(dr);
+        col.addView(daily);
+        col.addView(Ui.vspace(this, 8));
+
+        LinearLayout qa = Ui.card(this, 12);
+        LinearLayout qh = Ui.row(this);
+        qh.addView(Ui.tv(this, "快捷浮球", 13, Ui.ink(this), Typeface.BOLD), new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1));
+        LinearLayout add = Ui.row(this);
+        add.setPadding(Ui.dp(this, 8), Ui.dp(this, 4), Ui.dp(this, 8), Ui.dp(this, 4));
+        add.setBackground(Ui.round(this, Ui.withAlpha(Ui.surface2(this), settings.opacity), 10));
+        add.addView(Icon.view(this, R.drawable.ic_plus, 12, Ui.blue(this)));
+        add.addView(Ui.hspace(this, 3));
+        add.addView(Ui.tv(this, "添加", 11, Ui.blue(this), Typeface.BOLD));
+        add.setOnClickListener(v -> showAddQuickDialog());
+        qh.addView(add);
+        qa.addView(qh);
+        qa.addView(Ui.tv(this, "默认全部关闭；需要哪个再打开。开启后屏幕上会出现独立小浮球：点一下直接执行（如查看每日任务、返回键），或弹出今日任务/日历迷你卡；可拖动，位置自动保存。", 9, Ui.ink2(this)));
+        qa.addView(Ui.vspace(this, 4));
+        qa.addView(settingRow(R.drawable.ic_spark, "快捷浮球大小", Math.round(settings.quickBallSizeDp) + " dp", this::showQuickBallSizeDialog));
+        qa.addView(settingRow(R.drawable.ic_layers, "快捷浮球样式", quickBallStyleLabel(), this::showQuickBallStyleDialog));
+        qa.addView(Ui.vspace(this, 4));
+        for (final Prefs.QuickAction q : Prefs.quickActions(this)) {
+            LinearLayout row = Ui.row(this);
+            row.setPadding(0, Ui.dp(this, 5), 0, Ui.dp(this, 5));
+            row.setBackground(Ui.pressable(this, Ui.round(this, android.graphics.Color.TRANSPARENT, 10), 10));
+            row.addView(quickListIcon(q, 16));
+            row.addView(Ui.hspace(this, 6));
+            row.addView(Ui.tv(this, q.label, 12, Ui.ink(this)), new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1));
+            TextView ico = Ui.tv(this, "图标", 11, Ui.blue(this), Typeface.BOLD);
+            ico.setPadding(Ui.dp(this, 8), Ui.dp(this, 4), Ui.dp(this, 8), Ui.dp(this, 4));
+            ico.setOnClickListener(v -> showQuickIconDialog(q.id));
+            row.addView(ico);
+            row.addView(Ui.hspace(this, 4));
+            TextView toggle = Ui.tv(this, q.floating ? "关闭" : "启动", 11, q.floating ? Ui.green(this) : Ui.blue(this), Typeface.BOLD);
+            toggle.setPadding(Ui.dp(this, 8), Ui.dp(this, 4), Ui.dp(this, 8), Ui.dp(this, 4));
+            toggle.setOnClickListener(v -> {
+                List<Prefs.QuickAction> list = Prefs.quickActions(this);
+                for (Prefs.QuickAction x : list) {
+                    if (x.id.equals(q.id)) {
+                        x.floating = !x.floating;
+                        if (x.fx < 0) x.fx = 0.86f;
+                        if (x.fy < 0) x.fy = 0.30f;
+                        break;
+                    }
+                }
+                Prefs.saveQuickActions(this, list);
+                settings = Prefs.settings(this);
+                syncQuickBalls();
+                refreshContent();
+                stopServiceIfIdle();
+            });
+            row.addView(toggle);
+            row.addView(Ui.hspace(this, 6));
+            ImageView del = Icon.view(this, R.drawable.ic_trash, 14, Ui.red(this));
+            del.setOnClickListener(v -> {
+                List<Prefs.QuickAction> list = Prefs.quickActions(this);
+                list.removeIf(x -> x.id.equals(q.id));
+                Prefs.saveQuickActions(this, list);
+                syncQuickBalls();
+                refreshContent();
+                stopServiceIfIdle();
+            });
+            row.addView(del);
+            qa.addView(row);
+        }
+        col.addView(qa);
+        col.addView(Ui.vspace(this, 8));
+
+        LinearLayout ov = Ui.card(this, 12);
+        ov.addView(Ui.tv(this, "悬浮窗设置", 13, Ui.ink(this), Typeface.BOLD));
+        ov.addView(Ui.vspace(this, 4));
+        ov.addView(settingRow(R.drawable.ic_spark, "主悬浮球大小", Math.round(settings.ballSizeDp) + " dp", this::showSizeDialog));
+        ov.addView(settingRow(R.drawable.ic_clock, "展开后自动收起", settings.autoCollapse ? settings.autoCollapseSec + " 秒" : "关闭", this::showAutoCollapseDialog));
+        ov.addView(settingRow(R.drawable.ic_layers, "面板大小（也可拖右下角）", Math.round(settings.panelWidthDp) + "dp × " + Math.round(settings.panelHeightFrac * 100) + "%", this::showPanelSizeDialog));
+        ov.addView(settingRow(R.drawable.ic_trash, "清除全部本地数据", "备忘录、任务、快捷按钮与设置", this::confirmClearData));
+        col.addView(ov);
+        col.addView(Ui.vspace(this, 8));
+
+        LinearLayout about = Ui.card(this, 12);
+        about.addView(Ui.tv(this, "SkyTools v1.15.0", 12, Ui.ink(this), Typeface.BOLD));
+        about.addView(Ui.tv(this, "纯本地运行 · 无 Root · 每日任务需 Shizuku · Android 8.0+", 10, Ui.ink2(this)));
+        col.addView(about);
+        return col;
+    }
+
+    private String accessibilityStatus() {
+        if (isAccessibilityEnabled()) return SkyAccessibilityService.isReady() ? "已连接 · 供快捷浮球全局按键" : "已开启但未连接 · 点此重新打开设置";
+        return "未开启 · 点击前往开启";
+    }
+
+    private String themeLabel(int m) { return m == 1 ? "浅色" : (m == 2 ? "深色" : "跟随系统"); }
+    private String colorName(int color) {
+        int[] colors = {0xFF4A97FF, 0xFF1A73E8, 0xFF34C759, 0xFFFF9F0A, 0xFFFF375F, 0xFFBF5AF2, 0xFF5AC8FA, 0xFF30D158, 0xFFE8A33D, 0xFF8E8E93};
+        String[] names = {"晴空蓝", "Google 蓝", "森林绿", "橙", "苹果红", "紫", "青", "薄荷", "金", "石墨"};
+        for (int i = 0; i < colors.length; i++) if (colors[i] == color) return names[i];
+        return "自定义";
+    }
+    private String ballIconLabel(String icon) {
+        switch (icon) {
+            case "wings": return "光之翼";
+            case "moon": return "月亮";
+            case "sun": return "太阳";
+            case "heart": return "爱心";
+            case "flower": return "花朵";
+            case "compass": return "罗盘";
+            case "feather": return "羽毛";
+            case "planet": return "星球";
+            case "star4": return "四角星";
+            case "drop": return "水滴";
+            case "custom": return "自定义图片";
+            default: return "星芒";
+        }
+    }
+    private String ballStyleLabel(int style) {
+        switch (style % 5) {
+            case 1: return "森林绿";
+            case 2: return "暖橙";
+            case 3: return "暮紫";
+            case 4: return "石墨黑";
+            default: return "跟随强调色";
+        }
+    }
+
+    private LinearLayout settingRow(int icon, String title, String sub, Runnable onClick) {
+        LinearLayout row = Ui.row(this);
+        row.setPadding(0, Ui.dp(this, 7), 0, Ui.dp(this, 7));
+        row.setMinimumHeight(Ui.dp(this, 40));
+        row.setBackground(Ui.pressable(this, Ui.round(this, android.graphics.Color.TRANSPARENT, 12), 12));
+        row.setOnTouchListener(Ui.pressTouch());
+        row.addView(Icon.view(this, icon, 18, Ui.ink2(this)));
+        row.addView(Ui.hspace(this, 8));
+        LinearLayout tx = Ui.col(this);
+        tx.addView(Ui.tv(this, title, 12, Ui.ink(this), Typeface.BOLD));
+        tx.addView(Ui.tv(this, sub == null ? "" : sub, 10, Ui.ink2(this)));
+        row.addView(tx, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1));
+        row.addView(Icon.view(this, R.drawable.ic_chevron_right, 14, Ui.ink2(this)));
+        row.setOnClickListener(v -> onClick.run());
+        LinearLayout box = Ui.col(this);
+        box.addView(row);
+        View sep = new View(this);
+        sep.setBackgroundColor(Ui.divider(this));
+        LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, Math.max(1, Ui.dp(this, 1)));
+        slp.setMargins(Ui.dp(this, 30), 0, 0, 0);
+        box.addView(sep, slp);
+        return box;
+    }
+
+
+    // ---- appearance dialogs ----
+    private void showThemeDialog() {
+        LinearLayout box = Ui.col(this);
+        String[] opts = {"跟随系统", "浅色", "深色"};
+        for (int i = 0; i < opts.length; i++) {
+            final int idx = i;
+            LinearLayout row = Ui.row(this);
+            row.setPadding(0, Ui.dp(this, 8), 0, Ui.dp(this, 8));
+            row.addView(Ui.tv(this, opts[i], 13, settings.themeMode == i ? Ui.blue(this) : Ui.ink(this), Typeface.BOLD), new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1));
+            if (settings.themeMode == i) row.addView(Icon.view(this, R.drawable.ic_check, 14, Ui.blue(this)));
+            row.setBackground(Ui.pressable(this, Ui.round(this, android.graphics.Color.TRANSPARENT, 10), 10));
+            row.setOnClickListener(v -> {
+                dismissPrompt();
+                settings.themeMode = idx;
+                Prefs.saveSettings(this, settings);
+                settings = Prefs.settings(this);
+                rebuildPanelChrome();
+                notifyAppearanceChanged();
+                toast(idx == 1 ? "已切换浅色模式" : (idx == 2 ? "已切换深色模式" : "跟随系统主题"));
+            });
+            box.addView(row);
+        }
+        showPrompt("主题", box, null, "取消", null);
+    }
+
+    private void showAccentDialog() {
+        final int[] colors = {0xFF4A97FF, 0xFF1A73E8, 0xFF34C759, 0xFFFF9F0A, 0xFFFF375F, 0xFFBF5AF2, 0xFF5AC8FA, 0xFF30D158, 0xFFE8A33D, 0xFF8E8E93};
+        final String[] names = {"晴空蓝", "Google 蓝", "森林绿", "橙", "苹果红", "紫", "青", "薄荷", "金", "石墨"};
+        LinearLayout box = Ui.col(this);
+        for (int i = 0; i < colors.length; i++) {
+            final int idx = i;
+            LinearLayout row = Ui.row(this);
+            row.setPadding(0, Ui.dp(this, 7), 0, Ui.dp(this, 7));
+            View dot = new View(this);
+            dot.setBackground(Ui.circle(colors[i]));
+            row.addView(dot, new LinearLayout.LayoutParams(Ui.dp(this, 18), Ui.dp(this, 18)));
+            row.addView(Ui.hspace(this, 8));
+            row.addView(Ui.tv(this, names[i], 13, settings.accentColor == colors[i] ? Ui.blue(this) : Ui.ink(this), Typeface.BOLD), new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1));
+            if (settings.accentColor == colors[i]) row.addView(Icon.view(this, R.drawable.ic_check, 14, Ui.blue(this)));
+            row.setBackground(Ui.pressable(this, Ui.round(this, android.graphics.Color.TRANSPARENT, 10), 10));
+            row.setOnClickListener(v -> {
+                dismissPrompt();
+                settings.accentColor = colors[idx];
+                Prefs.saveSettings(this, settings);
+                rebuildPanelChrome();
+                notifyAppearanceChanged();
+            });
+            box.addView(row);
+        }
+        showPrompt("强调色", box, null, "取消", null);
+    }
+
+    private void showOpacityDialog() {
+        final String[] opts = {"100%", "92%", "85%", "75%", "65%", "55%"};
+        final float[] vals = {1f, 0.92f, 0.85f, 0.75f, 0.65f, 0.55f};
+        LinearLayout box = Ui.col(this);
+        for (int i = 0; i < opts.length; i++) {
+            final int idx = i;
+            TextView tv = Ui.tv(this, opts[i], 13, Math.abs(settings.opacity - vals[i]) < 0.01f ? Ui.blue(this) : Ui.ink(this), Typeface.BOLD);
+            tv.setPadding(0, Ui.dp(this, 8), 0, Ui.dp(this, 8));
+            tv.setBackground(Ui.pressable(this, Ui.round(this, android.graphics.Color.TRANSPARENT, 10), 10));
+            tv.setOnClickListener(v -> {
+                dismissPrompt();
+                settings.opacity = vals[idx];
+                Prefs.saveSettings(this, settings);
+                rebuildPanelChrome();
+                notifyAppearanceChanged();
+            });
+            box.addView(tv);
+        }
+        showPrompt("背景不透明度", box, null, "取消", null);
+    }
+
+    private void showBackgroundDialog() {
+        LinearLayout box = Ui.col(this);
+        box.addView(Ui.tv(this, "可为悬浮窗与主界面选择背景图片，保存在应用本地。", 11, Ui.ink2(this)));
+        box.addView(Ui.vspace(this, 8));
+        box.addView(Ui.iconBtn(this, R.drawable.ic_plus, "选择背景图片", true, v -> {
+            dismissPrompt();
+            Intent i = new Intent(this, ImagePickerActivity.class);
+            i.putExtra(ImagePickerActivity.EXTRA_TARGET, "background");
+            i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            startActivity(i);
+        }));
+        box.addView(Ui.vspace(this, 6));
+        boolean has = settings.bgImage != null && !settings.bgImage.isEmpty();
+        if (has) {
+            LinearLayout a = Ui.row(this);
+            a.setPadding(0, Ui.dp(this, 6), 0, Ui.dp(this, 6));
+            a.addView(Ui.tv(this, "主界面使用背景", 12, Ui.ink(this)), new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1));
+            CheckBox cb = new CheckBox(this);
+            cb.setChecked(settings.bgMain);
+            cb.setButtonTintList(android.content.res.ColorStateList.valueOf(Ui.blue(this)));
+            cb.setOnCheckedChangeListener((b, c) -> { settings.bgMain = c; Prefs.saveSettings(this, settings); notifyAppearanceChanged(); });
+            a.addView(cb);
+            box.addView(a);
+            LinearLayout b = Ui.row(this);
+            b.setPadding(0, Ui.dp(this, 6), 0, Ui.dp(this, 6));
+            b.addView(Ui.tv(this, "悬浮窗使用背景", 12, Ui.ink(this)), new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1));
+            CheckBox cb2 = new CheckBox(this);
+            cb2.setChecked(settings.bgOverlay);
+            cb2.setButtonTintList(android.content.res.ColorStateList.valueOf(Ui.blue(this)));
+            cb2.setOnCheckedChangeListener((b2, c) -> { settings.bgOverlay = c; Prefs.saveSettings(this, settings); notifyAppearanceChanged(); });
+            b.addView(cb2);
+            box.addView(b);
+            box.addView(Ui.vspace(this, 6));
+            box.addView(Ui.iconBtn(this, R.drawable.ic_trash, "移除背景", false, v -> {
+                dismissPrompt();
+                settings.bgImage = "";
+                Prefs.saveSettings(this, settings);
+                rebuildPanelChrome();
+                notifyAppearanceChanged();
+            }));
+        }
+        showPrompt("背景图片", box, "完成", "取消", () -> { if (expanded) rebuildPanelChrome(); });
+    }
+
+    private void showBallIconDialog() {
+        final String[][] opts = {
+                {"spark", "星芒"}, {"wings", "光之翼"}, {"moon", "月亮"}, {"sun", "太阳"}, {"heart", "爱心"},
+                {"flower", "花朵"}, {"compass", "罗盘"}, {"feather", "羽毛"}, {"planet", "星球"}, {"star4", "四角星"},
+                {"drop", "水滴"}, {"custom", "自定义图片"}
+        };
+        LinearLayout box = Ui.col(this);
+        for (String[] o : opts) {
+            LinearLayout row = Ui.row(this);
+            row.setPadding(0, Ui.dp(this, 6), 0, Ui.dp(this, 6));
+            row.addView(Icon.view(this, ballIconResFor(o[0]), 22, Ui.blue(this)));
+            row.addView(Ui.hspace(this, 8));
+            row.addView(Ui.tv(this, o[1], 13, settings.ballIcon.equals(o[0]) ? Ui.blue(this) : Ui.ink(this), Typeface.BOLD), new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1));
+            if (settings.ballIcon.equals(o[0])) row.addView(Icon.view(this, R.drawable.ic_check, 14, Ui.blue(this)));
+            row.setBackground(Ui.pressable(this, Ui.round(this, android.graphics.Color.TRANSPARENT, 10), 10));
+            row.setOnClickListener(v -> {
+                dismissPrompt();
+                if ("custom".equals(o[0])) {
+                    Intent i = new Intent(this, ImagePickerActivity.class);
+                    i.putExtra(ImagePickerActivity.EXTRA_TARGET, "ballicon");
+                    i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                    startActivity(i);
+                } else {
+                    settings.ballIcon = o[0];
+                    Prefs.saveSettings(this, settings);
+                    restartBallAndPanel();
+                }
+            });
+            box.addView(row);
+        }
+        showPrompt("悬浮球图标", box, null, "取消", null);
+    }
+
+    private void showBallStyleDialog() {
+        final String[] opts = {"跟随强调色", "森林绿", "暖橙", "暮紫", "石墨黑"};
+        LinearLayout box = Ui.col(this);
+        for (int i = 0; i < opts.length; i++) {
+            final int idx = i;
+            TextView tv = Ui.tv(this, opts[i], 13, settings.ballStyle % 5 == i ? Ui.blue(this) : Ui.ink(this), Typeface.BOLD);
+            tv.setPadding(0, Ui.dp(this, 8), 0, Ui.dp(this, 8));
+            tv.setBackground(Ui.pressable(this, Ui.round(this, android.graphics.Color.TRANSPARENT, 10), 10));
+            tv.setOnClickListener(v -> {
+                dismissPrompt();
+                settings.ballStyle = idx;
+                Prefs.saveSettings(this, settings);
+                restartBallAndPanel();
+            });
+            box.addView(tv);
+        }
+        showPrompt("悬浮球样式", box, null, "取消", null);
+    }
+
+    private void restartBallAndPanel() {
+        if (expanded) rebuildPanelChrome();
+        else showBall();
+        notifyAppearanceChanged();
+    }
+
+    private void showAddQuickDialog() {
+        final String[][] options = {
+                {"查看每日任务（直接触发）", "daily", "1"},
+                {"今日任务迷你卡", "card:tasks", "1"},
+                {"今日日历迷你卡", "card:calendar", "1"},
+                {"返回键", "global:back", "1"},
+                {"主页键", "global:home", "1"},
+                {"最近任务", "global:recents", "1"},
+                {"通知栏", "global:notifications", "1"},
+                {"打开面板 · 日历", "tab:calendar", "0"},
+                {"打开面板 · 任务", "tab:tasks", "0"},
+                {"打开面板 · 备忘", "tab:notes", "0"},
+                {"打开面板 · 光翼", "tab:wings", "0"},
+                {"打开面板 · 身高", "tab:height", "0"},
+
+        };
+        LinearLayout box = Ui.col(this);
+        for (String[] opt : options) {
+            LinearLayout row = Ui.row(this);
+            row.setPadding(0, Ui.dp(this, 8), 0, Ui.dp(this, 8));
+            row.addView(Icon.view(this, quickIcon(opt[1]), 16, Ui.blue(this)));
+            row.addView(Ui.hspace(this, 6));
+            row.addView(Ui.tv(this, opt[0], 12, Ui.ink(this)), new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1));
+            row.setBackground(Ui.pressable(this, Ui.round(this, android.graphics.Color.TRANSPARENT, 10), 10));
+            row.setOnClickListener(v -> {
+                dismissPrompt();
+                List<Prefs.QuickAction> list = Prefs.quickActions(this);
+                Prefs.QuickAction qa = new Prefs.QuickAction(Prefs.newId(), opt[0], opt[1]);
+                qa.floating = "1".equals(opt[2]);
+                qa.fx = 0.86f; qa.fy = 0.30f + (list.size() % 5) * 0.09f;
+                list.add(qa);
+                Prefs.saveQuickActions(this, list);
+                settings = Prefs.settings(this);
+                syncQuickBalls();
+                if (tab.equals("settings") || tab.equals("home")) refreshContent();
+                toast(qa.floating ? "已添加快捷浮球" : "已添加快捷操作");
+            });
+            box.addView(row);
+            View div = new View(this);
+            div.setBackgroundColor(Ui.withAlpha(Ui.divider(this), 0.7f));
+            box.addView(div, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, Ui.dp(this, 1)));
+        }
+        showPrompt("添加快捷浮球", box, null, "关闭", null);
+    }
+
+    private Prefs.QuickAction findQuick(String id) {
+        for (Prefs.QuickAction q : Prefs.quickActions(this)) if (q.id.equals(id)) return q;
+        return null;
+    }
+
+    private void setQuickIcon(String id, String icon) {
+        List<Prefs.QuickAction> list = Prefs.quickActions(this);
+        for (Prefs.QuickAction q : list) if (q.id.equals(id)) { q.icon = icon; break; }
+        Prefs.saveQuickActions(this, list);
+        settings = Prefs.settings(this);
+        syncQuickBalls();
+        refreshContent();
+    }
+
+    private ImageView quickIconImage(Prefs.QuickAction qa, int ballSize) {
+        ImageView iv = new ImageView(this);
+        int isz = Math.round(ballSize * 0.46f);
+        iv.setScaleType(ImageView.ScaleType.FIT_CENTER);
+        String icon = qa.icon == null ? "" : qa.icon;
+        boolean done = false;
+        if (icon.startsWith("custom:")) {
+            try {
+                Bitmap bmp = BitmapFactory.decodeFile(icon.substring(7));
+                if (bmp != null) {
+                    iv.setImageDrawable(Ui.circleBitmap(Bitmap.createScaledBitmap(bmp, isz, isz, true)));
+                    done = true;
+                }
+            } catch (Throwable ignored) {}
+        }
+        if (!done) {
+            if (!icon.isEmpty()) {
+                iv.setImageResource(ballIconResFor(icon));
+            } else {
+                iv.setImageResource(quickIcon(qa.kind));
+            }
+            iv.setImageTintList(android.content.res.ColorStateList.valueOf(Color.WHITE));
+        }
+        return iv;
+    }
+
+    private void showQuickIconDialog(String id) {
+        final Prefs.QuickAction target = findQuick(id);
+        if (target == null) return;
+        final String[][] opts = {
+                {"spark", "星芒"}, {"wings", "光之翼"}, {"moon", "月亮"}, {"sun", "太阳"}, {"heart", "爱心"},
+                {"flower", "花朵"}, {"compass", "罗盘"}, {"feather", "羽毛"}, {"planet", "星球"},
+                {"star4", "四角星"}, {"drop", "水滴"}
+        };
+        LinearLayout box = Ui.col(this);
+        LinearLayout def = Ui.row(this);
+        def.setPadding(0, Ui.dp(this, 8), 0, Ui.dp(this, 8));
+        def.addView(Ui.tv(this, "恢复默认（按功能显示）", 13, target.icon.isEmpty() ? Ui.blue(this) : Ui.ink(this), Typeface.BOLD), new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1));
+        if (target.icon.isEmpty()) def.addView(Icon.view(this, R.drawable.ic_check, 14, Ui.blue(this)));
+        def.setBackground(Ui.pressable(this, Ui.round(this, android.graphics.Color.TRANSPARENT, 10), 10));
+        def.setOnClickListener(v -> { dismissPrompt(); setQuickIcon(id, ""); });
+        box.addView(def);
+        for (final String[] o : opts) {
+            LinearLayout row = Ui.row(this);
+            row.setPadding(0, Ui.dp(this, 6), 0, Ui.dp(this, 6));
+            row.addView(Icon.view(this, ballIconResFor(o[0]), 18, Ui.blue(this)));
+            row.addView(Ui.hspace(this, 8));
+            row.addView(Ui.tv(this, o[1], 13, target.icon.equals(o[0]) ? Ui.blue(this) : Ui.ink(this), Typeface.BOLD), new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1));
+            if (target.icon.equals(o[0])) row.addView(Icon.view(this, R.drawable.ic_check, 14, Ui.blue(this)));
+            row.setBackground(Ui.pressable(this, Ui.round(this, android.graphics.Color.TRANSPARENT, 10), 10));
+            row.setOnClickListener(v -> { dismissPrompt(); setQuickIcon(id, o[0]); });
+            box.addView(row);
+        }
+        LinearLayout custom = Ui.row(this);
+        custom.setPadding(0, Ui.dp(this, 8), 0, Ui.dp(this, 8));
+        custom.addView(Ui.tv(this, "自定义图片（从相册选择）", 13, target.icon.startsWith("custom:") ? Ui.blue(this) : Ui.ink(this), Typeface.BOLD), new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1));
+        custom.setBackground(Ui.pressable(this, Ui.round(this, android.graphics.Color.TRANSPARENT, 10), 10));
+        custom.setOnClickListener(v -> {
+            dismissPrompt();
+            Intent i = new Intent(this, ImagePickerActivity.class);
+            i.putExtra(ImagePickerActivity.EXTRA_TARGET, "quickicon");
+            i.putExtra(ImagePickerActivity.EXTRA_QUICK_ID, id);
+            i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            startActivity(i);
+        });
+        box.addView(custom);
+        showPrompt("快捷浮球图标 · " + target.label, box, null, "取消", null);
+    }
+
+    private String quickBallStyleLabel() {
+        int st = settings.quickBallStyle;
+        if (st < 0) return "跟随主悬浮球";
+        switch (st % 5) {
+            case 1: return "森林绿";
+            case 2: return "暖橙";
+            case 3: return "暮紫";
+            case 4: return "石墨黑";
+            default: return "跟随强调色";
+        }
+    }
+
+    private void showQuickBallStyleDialog() {
+        final String[] opts = {"跟随主悬浮球", "跟随强调色", "森林绿", "暖橙", "暮紫", "石墨黑"};
+        final int[] vals = {-1, 0, 1, 2, 3, 4};
+        LinearLayout box = Ui.col(this);
+        for (int i = 0; i < opts.length; i++) {
+            final int idx = i;
+            TextView tv = Ui.tv(this, opts[i], 14, settings.quickBallStyle == vals[i] ? Ui.blue(this) : Ui.ink(this), Typeface.BOLD);
+            tv.setPadding(0, Ui.dp(this, 10), 0, Ui.dp(this, 10));
+            tv.setBackground(Ui.pressable(this, Ui.round(this, android.graphics.Color.TRANSPARENT, 10), 10));
+            tv.setOnClickListener(v -> {
+                dismissPrompt();
+                settings.quickBallStyle = vals[idx];
+                Prefs.saveSettings(this, settings);
+                syncQuickBalls();
+                refreshContent();
+            });
+            box.addView(tv);
+        }
+        showPrompt("快捷浮球样式", box, null, "取消", null);
+    }
+
+    private void showSizeDialog() {
+        final String[] sizes = {"40 dp（小）", "48 dp", "56 dp（默认）", "64 dp", "72 dp", "80 dp（大）"};
+        final float[] vals = {40, 48, 56, 64, 72, 80};
+        LinearLayout box = Ui.col(this);
+        for (int i = 0; i < sizes.length; i++) {
+            final int idx = i;
+            TextView tv = Ui.tv(this, sizes[i], 14, Math.abs(settings.ballSizeDp - vals[i]) < 0.5f ? Ui.blue(this) : Ui.ink(this), Typeface.BOLD);
+            tv.setPadding(0, Ui.dp(this, 10), 0, Ui.dp(this, 10));
+            tv.setBackground(Ui.pressable(this, Ui.round(this, android.graphics.Color.TRANSPARENT, 10), 10));
+            tv.setOnClickListener(v -> {
+                dismissPrompt();
+                settings.ballSizeDp = vals[idx];
+                Prefs.saveSettings(this, settings);
+                restartBallAndPanel();
+            });
+            box.addView(tv);
+        }
+        showPrompt("主悬浮球大小", box, null, "取消", null);
+    }
+
+    private void shizukuAuthorize() {
+        if (!SkyShizukuKeySender.isAvailable()) { toast("Shizuku 未运行，请打开 Shizuku"); SkyShizukuKeySender.openShizukuApp(this); return; }
+        if (SkyShizukuKeySender.isGranted()) { toast("Shizuku 已授权"); return; }
+        SkyShizukuKeySender.requestPermission();
+    }
+
+    private void showQuickBallSizeDialog() {
+        final String[] sizes = {"36 dp（小）", "42 dp", "48 dp（默认）", "56 dp", "66 dp", "76 dp（大）"};
+        final float[] vals = {36, 42, 48, 56, 66, 76};
+        LinearLayout box = Ui.col(this);
+        for (int i = 0; i < sizes.length; i++) {
+            final int idx = i;
+            TextView tv = Ui.tv(this, sizes[i], 14, Math.abs(settings.quickBallSizeDp - vals[i]) < 0.5f ? Ui.blue(this) : Ui.ink(this), Typeface.BOLD);
+            tv.setPadding(0, Ui.dp(this, 10), 0, Ui.dp(this, 10));
+            tv.setBackground(Ui.pressable(this, Ui.round(this, android.graphics.Color.TRANSPARENT, 10), 10));
+            tv.setOnClickListener(v -> {
+                dismissPrompt();
+                settings.quickBallSizeDp = vals[idx];
+                Prefs.saveSettings(this, settings);
+                syncQuickBalls();
+                refreshContent();
+            });
+            box.addView(tv);
+        }
+        showPrompt("快捷浮球大小", box, null, "取消", null);
+    }
+
+    private void showAutoCollapseDialog() {
+        final String[] opts = {"关闭（推荐）", "5 秒", "10 秒", "20 秒", "30 秒"};
+        final int[] secs = {0, 5, 10, 20, 30};
+        LinearLayout box = Ui.col(this);
+        for (int i = 0; i < opts.length; i++) {
+            final int idx = i;
+            boolean selected = (secs[i] == 0 && !settings.autoCollapse) || (settings.autoCollapse && settings.autoCollapseSec == secs[i]);
+            TextView tv = Ui.tv(this, opts[i], 13, selected ? Ui.blue(this) : Ui.ink(this), Typeface.BOLD);
+            tv.setPadding(0, Ui.dp(this, 8), 0, Ui.dp(this, 8));
+            tv.setBackground(Ui.pressable(this, Ui.round(this, android.graphics.Color.TRANSPARENT, 10), 10));
+            tv.setOnClickListener(v -> {
+                dismissPrompt();
+                settings.autoCollapse = secs[idx] > 0;
+                settings.autoCollapseSec = secs[idx] > 0 ? secs[idx] : 10;
+                Prefs.saveSettings(this, settings);
+                refreshContent();
+                resetAutoCollapse();
+            });
+            box.addView(tv);
+        }
+        showPrompt("展开后自动收起", box, null, "取消", null);
+    }
+
+    private void showPanelSizeDialog() {
+        final String[] opts = {"自动宽度 + 58% 高度（默认）", "360 dp 宽 + 60% 高", "320 dp 宽 + 50% 高", "420 dp 宽 + 70% 高", "全屏宽度 + 85% 高"};
+        final float[][] vals = {{0, 0.58f}, {360, 0.60f}, {320, 0.50f}, {420, 0.70f}, {-1, 0.85f}};
+        LinearLayout box = Ui.col(this);
+        for (int i = 0; i < opts.length; i++) {
+            final int idx = i;
+            TextView tv = Ui.tv(this, opts[i], 13, Ui.ink(this), Typeface.BOLD);
+            tv.setPadding(0, Ui.dp(this, 8), 0, Ui.dp(this, 8));
+            tv.setBackground(Ui.pressable(this, Ui.round(this, android.graphics.Color.TRANSPARENT, 10), 10));
+            tv.setOnClickListener(v -> {
+                dismissPrompt();
+                float w = vals[idx][0];
+                settings.panelWidthDp = w < 0 ? (sw() - Ui.dp(this, 16)) / getResources().getDisplayMetrics().density : w;
+                settings.panelHeightFrac = vals[idx][1];
+                Prefs.saveSettings(this, settings);
+                if (expanded && panelParams != null) {
+                    panelParams.width = calcPanelWidth();
+                    panelParams.height = calcPanelHeight();
+                    panelParams.x = clamp(panelParams.x, 0, Math.max(0, sw() - panelParams.width));
+                    panelParams.y = clamp(panelParams.y, 0, Math.max(0, sh() - panelParams.height));
+                    try { wm.updateViewLayout(panelView, panelParams); } catch (Exception ignored) {}
+                    refreshContent();
+                }
+            });
+            box.addView(tv);
+        }
+        showPrompt("面板大小", box, null, "取消", null);
+    }
+
+    private void confirmClearData() {
+        LinearLayout box = Ui.col(this);
+        box.addView(Ui.tv(this, "将删除全部备忘录、任务、快捷按钮、外观设置与缓存，不可恢复。", 12, Ui.ink2(this)));
+        showPrompt("清除全部本地数据", box, "清除", "取消", () -> {
+            Prefs.clearAll(this);
+            settings = Prefs.settings(this);
+            toast("已清除");
+            refreshContent();
+        });
+    }
+
+    // ================================================================ PROMPT
+    private void showPrompt(String title, View content, String positive, String negative, Runnable onPositive) {
+        dismissPrompt();
+        openPromptState();
+        backdrop = new View(this);
+        backdrop.setBackgroundColor(0x66000000);
+        WindowManager.LayoutParams blp = baseParams(WindowManager.LayoutParams.MATCH_PARENT, WindowManager.LayoutParams.MATCH_PARENT, false);
+        blp.flags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN | WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS;
+        applyGlass(blp);
+        blp.x = 0; blp.y = 0;
+        backdrop.setOnTouchListener((v, e) -> { resetPromptActivity(); return true; });
+        try { wm.addView(backdrop, blp); } catch (Exception ignored) {}
+        backdrop.setAlpha(0f);
+        backdrop.animate().alpha(1f).setDuration(130).start();
+
+        LinearLayout box = Ui.col(this);
+        box.setPadding(Ui.dp(this, 16), Ui.dp(this, 14), Ui.dp(this, 16), Ui.dp(this, 12));
+        GradientDrawable bg = new GradientDrawable();
+        bg.setColor(Ui.withAlpha(Ui.surface(this), 0.86f));
+        bg.setCornerRadius(Ui.dp(this, 22));
+        bg.setStroke(Ui.dp(this, 1), Ui.dark(this) ? Ui.withAlpha(0xFFFFFFFF, 0.10f) : Ui.withAlpha(0xFFFFFFFF, 0.55f));
+        box.setBackground(bg);
+        box.setElevation(Ui.dp(this, 20));
+        box.setClickable(true);
+        box.setOnTouchListener((v, e) -> { resetPromptActivity(); return false; });
+        box.setAlpha(0f);
+        box.setTranslationY(Ui.dp(this, 20));
+        box.animate().alpha(1f).translationY(0f).setDuration(200)
+                .setInterpolator(new android.view.animation.DecelerateInterpolator(1.6f)).start();
+        box.addView(Ui.tv(this, title, 15, Ui.ink(this), Typeface.BOLD));
+        box.addView(Ui.vspace(this, 8));
+        box.addView(content);
+        box.addView(Ui.vspace(this, 10));
+        LinearLayout actions = Ui.row(this);
+        actions.setGravity(Gravity.END);
+        if (negative != null) {
+            TextView neg = Ui.tv(this, negative, 13, Ui.ink2(this), Typeface.BOLD);
+            neg.setPadding(Ui.dp(this, 12), Ui.dp(this, 8), Ui.dp(this, 12), Ui.dp(this, 8));
+            neg.setOnClickListener(v -> dismissPrompt());
+            actions.addView(neg);
+        }
+        if (positive != null) {
+            TextView pos = Ui.tv(this, positive, 13, Ui.blue(this), Typeface.BOLD);
+            pos.setPadding(Ui.dp(this, 12), Ui.dp(this, 8), Ui.dp(this, 12), Ui.dp(this, 8));
+            pos.setOnClickListener(v -> {
+                dismissPrompt();
+                if (onPositive != null) onPositive.run();
+            });
+            actions.addView(pos);
+        }
+        box.addView(actions);
+        promptLayer = box;
+        boolean hasInput = findEditText(box) != null;
+        WindowManager.LayoutParams lp = baseParams(Math.min(sw() - Ui.dp(this, 36), Ui.dp(this, 350)), WindowManager.LayoutParams.WRAP_CONTENT, hasInput);
+        lp.x = Ui.dp(this, 18);
+        lp.y = Math.max(Ui.dp(this, 40), (int) (sh() * 0.20));
+        lp.softInputMode = WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE | WindowManager.LayoutParams.SOFT_INPUT_STATE_VISIBLE;
+        try { wm.addView(promptLayer, lp); } catch (Exception ignored) {}
+        if (hasInput) {
+            promptLayer.requestFocus();
+            promptLayer.postDelayed(() -> {
+                if (promptLayer == null) return;
+                View focus = findEditText((ViewGroup) promptLayer);
+                if (focus != null) {
+                    focus.requestFocus();
+                    InputMethodManager imm = (InputMethodManager) getSystemService(INPUT_METHOD_SERVICE);
+                    imm.showSoftInput(focus, InputMethodManager.SHOW_IMPLICIT);
+                }
+            }, 180);
+        }
+    }
+
+    private void resetPromptActivity() { /* prompt stays open on blank tap */ }
+
+    private View findEditText(ViewGroup parent) {
+        for (int i = 0; i < parent.getChildCount(); i++) {
+            View c = parent.getChildAt(i);
+            if (c instanceof EditText) return c;
+            if (c instanceof ViewGroup) {
+                View r = findEditText((ViewGroup) c);
+                if (r != null) return r;
+            }
+        }
+        return null;
+    }
+
+    private void dismissPrompt() {
+        final View box = promptLayer, bd = backdrop;
+        promptLayer = null; backdrop = null;
+        if (box != null) {
+            box.animate().alpha(0f).scaleX(0.96f).scaleY(0.96f).setDuration(110)
+                    .withEndAction(() -> { try { wm.removeView(box); } catch (Exception ignored) {} }).start();
+        }
+        if (bd != null) {
+            bd.animate().alpha(0f).setDuration(110)
+                    .withEndAction(() -> { try { wm.removeView(bd); } catch (Exception ignored) {} }).start();
+        }
+        if (promptOpen) closePromptState();
+    }
+
+
+    private void toast(String s) { try { Toast.makeText(this, s, Toast.LENGTH_SHORT).show(); } catch (Exception ignored) {} }
+    private void toastLong(String s) { try { Toast.makeText(this, s, Toast.LENGTH_LONG).show(); } catch (Exception ignored) {} }
+
+    // ================================================================ SYSTEM SETTINGS HELPERS
+    private void openAccSettings() {
+        try {
+            Intent i = new Intent(android.provider.Settings.ACTION_ACCESSIBILITY_SETTINGS);
+            i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            startActivity(i);
+            toast("找到「SkyTools · 任务按键」并开启");
+        } catch (Exception e) { toast("无法打开无障碍设置"); }
+    }
+
+    private boolean isAccessibilityEnabled() {
+        if (SkyAccessibilityService.get() != null) return true;
+        try {
+            android.view.accessibility.AccessibilityManager am = (android.view.accessibility.AccessibilityManager) getSystemService(ACCESSIBILITY_SERVICE);
+            java.util.List<android.accessibilityservice.AccessibilityServiceInfo> list = am.getEnabledAccessibilityServiceList(android.accessibilityservice.AccessibilityServiceInfo.FEEDBACK_ALL_MASK);
+            for (android.accessibilityservice.AccessibilityServiceInfo info : list) {
+                if (info.getResolveInfo() != null && info.getResolveInfo().serviceInfo != null
+                        && getPackageName().equals(info.getResolveInfo().serviceInfo.packageName)) return true;
+            }
+        } catch (Exception ignored) {}
+        String enabled = android.provider.Settings.Secure.getString(getContentResolver(), android.provider.Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES);
+        return enabled != null && (enabled.contains(getPackageName() + "/" + SkyAccessibilityService.class.getName())
+                || enabled.contains(getPackageName() + "/.SkyAccessibilityService"));
+    }
+
+    private boolean isIgnoringBattery() {
+        if (Build.VERSION.SDK_INT >= 23) {
+            android.os.PowerManager pm = (android.os.PowerManager) getSystemService(POWER_SERVICE);
+            return pm.isIgnoringBatteryOptimizations(getPackageName());
+        }
+        return true;
+    }
+
+    private void requestIgnoreBattery() {
+        if (Build.VERSION.SDK_INT >= 23 && !isIgnoringBattery()) {
+            try {
+                Intent i = new Intent(android.provider.Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS);
+                i.setData(android.net.Uri.parse("package:" + getPackageName()));
+                i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                startActivity(i);
+            } catch (Exception e) {
+                Intent i = new Intent(android.provider.Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS);
+                i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                startActivity(i);
+            }
+        } else toast("已忽略电池优化");
+    }
+
+    @Override public void onConfigurationChanged(Configuration newConfig) {
+        super.onConfigurationChanged(newConfig);
+        boolean orientationChanged = newConfig.orientation != lastOrientation;
+        lastOrientation = newConfig.orientation;
+        if (orientationChanged && promptOpen) dismissPrompt();
+        if (orientationChanged && calibrating) removeCalibration();
+        if (expanded && panelView != null && panelParams != null) {
+            panelParams.width = calcPanelWidth();
+            panelParams.height = calcPanelHeight();
+            if (settings.panelX >= 0 && settings.panelY >= 0) {
+                panelParams.x = clamp((int) (settings.panelX * sw()), 0, Math.max(0, sw() - panelParams.width));
+                panelParams.y = clamp((int) (settings.panelY * sh()), 0, Math.max(0, sh() - panelParams.height));
+            } else {
+                panelParams.x = landscape() ? Ui.dp(this, 12) : (sw() - panelParams.width) / 2;
+                panelParams.y = Math.max(Ui.dp(this, 14), (int) (sh() * (landscape() ? 0.05 : 0.07)));
+            }
+            try { wm.updateViewLayout(panelView, panelParams); } catch (Exception ignored) {}
+            refreshContent();
+        }
+        if (ballView != null && ballParams != null) {
+            ballParams.x = clamp(ballParams.x, 0, Math.max(0, sw() - ballView.getWidth()));
+            ballParams.y = clamp(ballParams.y, 0, Math.max(0, sh() - ballView.getHeight()));
+            try { wm.updateViewLayout(ballView, ballParams); } catch (Exception ignored) {}
+        }
+        // keep quick balls inside the screen after rotation
+        for (int i = 0; i < quickBallViews.size() && i < quickBallViews.size(); i++) {
+            View qv = quickBallViews.get(i);
+            WindowManager.LayoutParams qlp = quickBallParams.get(i);
+            qlp.x = clamp(qlp.x, 0, Math.max(0, sw() - qv.getWidth()));
+            qlp.y = clamp(qlp.y, 0, Math.max(0, sh() - qv.getHeight()));
+            try { wm.updateViewLayout(qv, qlp); } catch (Exception ignored) {}
+        }
+    }
+
+    @Override public IBinder onBind(Intent intent) { return null; }
+}

@@ -1,0 +1,5 @@
+<resources>
+    <string name="app_name">SkyTools</string>
+    <string name="acc_label">SkyTools · 每日任务按键</string>
+    <string name="acc_desc">仅在您手动触发快捷浮球的返回 / 主页等全局按键时发送事件，不读取任何屏幕内容。</string>
+</resources>
