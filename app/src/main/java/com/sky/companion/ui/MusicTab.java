@@ -72,7 +72,8 @@ public class MusicTab implements Bus.Listener {
     // —— 搜索 / 发现 ——
     private LinearLayout resultsHost, discoverHost, accountHost, historyHost;
     private TextView discoverHint;
-    private final List<Track> results = new ArrayList<>();
+    private final java.util.Map<MusicSource, List<Track>> sourceResults = new java.util.EnumMap<>(MusicSource.class);
+    private final java.util.Map<MusicSource, LinearLayout> sourceResultHosts = new java.util.EnumMap<>(MusicSource.class);
 
     private final Runnable ticker = new Runnable() {
         @Override public void run() {
@@ -96,8 +97,6 @@ public class MusicTab implements Bus.Listener {
         col.addView(Ui.vspace(act, 10));
 
         LinearLayout search = Ui.card(act, 16);
-        search.addView(buildSourceRow());
-        search.addView(Ui.vspace(act, 10));
         LinearLayout sr = Ui.row(act);
         final EditText q = new EditText(act);
         q.setHint("搜歌名、歌手、专辑");
@@ -124,6 +123,18 @@ public class MusicTab implements Bus.Listener {
         resultsHost = Ui.col(act);
         search.addView(resultsHost);
         col.addView(search);
+        // 三源结果分节（一次搜索，三平台一起出）
+        sourceResultHosts.clear();
+        sourceResults.clear();
+        for (MusicSource ms : MusicSource.values()) {
+            resultsHost.addView(Ui.vspace(act, 8));
+            resultsHost.addView(Ui.tv(act, ms.getLabel(), 12, Ui.ink(act), Typeface.BOLD));
+            resultsHost.addView(Ui.vspace(act, 4));
+            LinearLayout h = Ui.col(act);
+            resultsHost.addView(h);
+            sourceResultHosts.put(ms, h);
+            sourceResults.put(ms, new ArrayList<>());
+        }
         col.addView(Ui.vspace(act, 10));
 
         accountHost = Ui.col(act);
@@ -245,45 +256,6 @@ public class MusicTab implements Bus.Listener {
         return nowCard;
     }
 
-    private final List<TextView> sourceChips = new ArrayList<>();
-
-    /** 音源切换行 */
-    private View buildSourceRow() {
-        sourceChips.clear();
-        LinearLayout row = Ui.row(act);
-        MusicSource[] all = MusicSource.values();
-        for (MusicSource ms : all) {
-            final TextView c = Ui.tv(act, ms.getLabel(), 12, Ui.ink(act), Typeface.BOLD);
-            c.setPadding(Ui.dp(act, 12), Ui.dp(act, 6), Ui.dp(act, 12), Ui.dp(act, 6));
-            c.setGravity(Gravity.CENTER);
-            c.setBackground(Ui.pressable(act, Ui.round(act, Ui.surface2(act), 12), 12));
-            c.setOnClickListener(v -> {
-                if (Sources.getSelected() == ms) return;
-                Sources.setSelected(ms);
-                Sources.saveSelected();
-                renderSourceStates();
-                renderAccount();
-                results.clear();
-                resultsHost.removeAllViews();
-                loadDiscover();
-            });
-            sourceChips.add(c);
-            row.addView(c, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1));
-            if (ms != all[all.length - 1]) row.addView(Ui.hspace(act, 6));
-        }
-        renderSourceStates();
-        return row;
-    }
-
-    private void renderSourceStates() {
-        MusicSource[] all = MusicSource.values();
-        for (int i = 0; i < sourceChips.size() && i < all.length; i++) {
-            TextView c = sourceChips.get(i);
-            boolean active = Sources.getSelected() == all[i];
-            c.setTextColor(active ? Color.WHITE : Ui.ink(act));
-            c.setBackground(Ui.round(act, active ? Ui.blue(act) : Ui.surface2(act), 12));
-        }
-    }
 
     // ================================================================ 搜索 / 历史
 
@@ -291,33 +263,34 @@ public class MusicTab implements Bus.Listener {
         if (query.isEmpty()) return;
         MusicPrefs.addSearchHistory(query);
         renderHistory();
-        resultsHost.removeAllViews();
-        resultsHost.addView(Ui.tv(act, "搜索中…", 12, Ui.ink2(act)));
-        final String q = query;
-        io.execute(() -> {
-            List<Track> found;
-            String err = null;
-            try { found = Sources.api().search(q); }
-            catch (Throwable t) {
-                found = new ArrayList<>();
-                err = t.getMessage() == null ? t.getClass().getSimpleName() : t.getMessage();
-            }
-            final List<Track> res = found;
-            final String error = err;
-            handler.post(() -> {
-                if (destroyed) return;
-                resultsHost.removeAllViews();
-                if (error != null) {
-                    resultsHost.addView(Ui.tv(act, "搜索失败：" + error, 12, Ui.ink2(act)));
-                    return;
+        for (MusicSource ms : MusicSource.values()) {
+            LinearLayout h = sourceResultHosts.get(ms);
+            if (h != null) { h.removeAllViews(); h.addView(Ui.tv(act, "搜索中…", 11, Ui.ink2(act))); }
+            sourceResults.put(ms, new ArrayList<>());
+        }
+        for (MusicSource ms : MusicSource.values()) {
+            new Thread(() -> {
+                List<Track> found;
+                String err = null;
+                try { found = Sources.api(ms).search(query); }
+                catch (Throwable t) {
+                    found = new ArrayList<>();
+                    err = t.getMessage() == null ? t.getClass().getSimpleName() : t.getMessage();
                 }
-                results.clear();
-                results.addAll(res);
-                resultsHost.addView(Ui.tv(act, "“" + q + "” · " + res.size() + " 条结果（点击播放，长按下一首播放）", 11, Ui.ink2(act)));
-                resultsHost.addView(Ui.vspace(act, 4));
-                addTrackRows(resultsHost, res);
-            });
-        });
+                final List<Track> res = found;
+                final String error = err;
+                handler.post(() -> {
+                    if (destroyed) return;
+                    LinearLayout h = sourceResultHosts.get(ms);
+                    if (h == null) return;
+                    sourceResults.put(ms, res);
+                    h.removeAllViews();
+                    if (error != null) h.addView(Ui.tv(act, "加载失败：" + error, 11, Ui.ink2(act)));
+                    else if (res.isEmpty()) h.addView(Ui.tv(act, "没有结果", 11, Ui.ink2(act)));
+                    else addTrackRows(h, res);
+                });
+            }, "music-search-" + ms.getKey()).start();
+        }
     }
 
     private void renderHistory() {
@@ -377,8 +350,12 @@ public class MusicTab implements Bus.Listener {
             LinearLayout right = Ui.col(act);
             right.setGravity(Gravity.END);
             if (playingThis) right.addView(Ui.tv(act, "▶", 12, Ui.blue(act), Typeface.BOLD));
-            if (t.getVip()) right.addView(Ui.tv(act, "VIP", 10, Ui.orange(act), Typeface.BOLD));
             right.addView(Ui.tv(act, fmtMs(t.getDurationMs()), 11, Ui.ink2(act)));
+            LinearLayout bd = Ui.row(act);
+            bd.setGravity(Gravity.END | Gravity.CENTER_VERTICAL);
+            if (t.getVip()) bd.addView(vipChip());
+            bd.addView(Ui.tv(act, shortSource(t.getSource()), 9, Ui.ink2(act)));
+            right.addView(bd);
             row.addView(right);
             row.setOnClickListener(v -> playQueue(tracks, idx));
             row.setOnLongClickListener(v -> {
@@ -403,39 +380,46 @@ public class MusicTab implements Bus.Listener {
 
     private void loadDiscover() {
         discoverHost.removeAllViews();
-        if (discoverHint != null) discoverHint.setText("加载中…");
-        io.execute(() -> {
-            List<Playlist> rec = safePlaylists(() -> Sources.api().recommend());
-            List<Playlist> charts = safePlaylists(() -> Sources.api().charts());
-            List<Playlist> mine = new ArrayList<>();
-            try {
-                if (Sources.getSelected() == MusicSource.NETEASE && NeteaseSource.INSTANCE.getLoggedIn())
-                    mine = NeteaseSource.INSTANCE.userPlaylists();
-            } catch (Throwable ignored) { }
-            final List<Playlist> all = new ArrayList<>();
-            if (!mine.isEmpty()) all.addAll(mine.subList(0, Math.min(4, mine.size())));
-            all.addAll(rec);
-            final List<Playlist> chartList = charts;
-            handler.post(() -> {
-                if (destroyed) return;
-                if (discoverHint != null) discoverHint.setText("");
-                if (all.isEmpty() && chartList.isEmpty()) {
-                    if (discoverHint != null) discoverHint.setText("加载失败，稍后再试");
-                    return;
-                }
-                if (!all.isEmpty()) {
-                    discoverHost.addView(Ui.tv(act, "推荐歌单", 13, Ui.ink(act), Typeface.BOLD));
-                    discoverHost.addView(Ui.vspace(act, 4));
-                    addPlaylistRows(discoverHost, all.subList(0, Math.min(8, all.size())));
-                    discoverHost.addView(Ui.vspace(act, 8));
-                }
-                if (!chartList.isEmpty()) {
-                    discoverHost.addView(Ui.tv(act, "排行榜", 13, Ui.ink(act), Typeface.BOLD));
-                    discoverHost.addView(Ui.vspace(act, 4));
-                    addPlaylistRows(discoverHost, chartList.subList(0, Math.min(6, chartList.size())));
-                }
-            });
-        });
+        if (discoverHint != null) discoverHint.setText("加载三音源中…");
+        LinearLayout mineHost = Ui.col(act);
+        LinearLayout recoHost = Ui.col(act);
+        LinearLayout chartHost = Ui.col(act);
+        TextView mineLabel = Ui.tv(act, "我的歌单", 13, Ui.ink(act), Typeface.BOLD);
+        mineLabel.setVisibility(View.GONE);
+        discoverHost.addView(mineLabel);
+        discoverHost.addView(Ui.vspace(act, 4));
+        discoverHost.addView(mineHost);
+        discoverHost.addView(Ui.vspace(act, 10));
+        discoverHost.addView(Ui.tv(act, "推荐歌单 · 三音源", 13, Ui.ink(act), Typeface.BOLD));
+        discoverHost.addView(Ui.vspace(act, 4));
+        discoverHost.addView(recoHost);
+        discoverHost.addView(Ui.vspace(act, 10));
+        discoverHost.addView(Ui.tv(act, "排行榜 · 三音源", 13, Ui.ink(act), Typeface.BOLD));
+        discoverHost.addView(Ui.vspace(act, 4));
+        discoverHost.addView(chartHost);
+        for (MusicSource ms : MusicSource.values()) {
+            new Thread(() -> {
+                List<Playlist> rec = safePlaylists(() -> Sources.api(ms).recommend());
+                List<Playlist> charts = safePlaylists(() -> Sources.api(ms).charts());
+                handler.post(() -> {
+                    if (destroyed) return;
+                    if (ms == MusicSource.NETEASE) {
+                        try {
+                            if (NeteaseSource.INSTANCE.getLoggedIn()) {
+                                List<Playlist> mine = NeteaseSource.INSTANCE.userPlaylists();
+                                if (mine != null && !mine.isEmpty()) {
+                                    mineLabel.setVisibility(View.VISIBLE);
+                                    addPlaylistRows(mineHost, mine.subList(0, Math.min(4, mine.size())));
+                                }
+                            }
+                        } catch (Throwable ignored) { }
+                    }
+                    if (!rec.isEmpty()) addPlaylistRows(recoHost, rec.subList(0, Math.min(rec.size(), 8)));
+                    if (!charts.isEmpty()) addPlaylistRows(chartHost, charts.subList(0, Math.min(charts.size(), 5)));
+                    if (discoverHint != null) discoverHint.setText("");
+                });
+            }, "music-disc-" + ms.getKey()).start();
+        }
     }
 
     private interface PlaylistCall { List<Playlist> run(); }
@@ -502,51 +486,48 @@ public class MusicTab implements Bus.Listener {
     private void renderAccount() {
         accountHost.removeAllViews();
         LinearLayout card = Ui.card(act, 14);
-        MusicSource ms = Sources.getSelected();
-        LinearLayout row = Ui.row(act);
-        row.addView(Ui.iconTextRow(act, R.drawable.ic_music, "账号", Ui.ink(act), 14),
-                new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1));
-        card.addView(row);
+        card.addView(Ui.iconTextRow(act, R.drawable.ic_music, "账号 · 三音源", Ui.ink(act), 14));
         card.addView(Ui.vspace(act, 6));
-        boolean loggedIn;
-        String nick;
-        if (ms == MusicSource.NETEASE) { loggedIn = NeteaseSource.INSTANCE.getLoggedIn(); nick = MusicPrefs.getNickname(); }
-        else if (ms == MusicSource.QQ) {
-            QqSource.Session sess = QqSource.INSTANCE.getSession();
-            loggedIn = QqSource.INSTANCE.getLoggedIn();
-            nick = sess == null ? "" : sess.getNickname();
-        }
-        else { loggedIn = KugouSource.INSTANCE.getLoggedIn(); nick = MusicPrefs.getNickname(); }
-        if (loggedIn) {
-            card.addView(Ui.tv(act, nick == null || nick.isEmpty() ? "已登录" : "已登录 · " + nick, 12, Ui.green(act), Typeface.BOLD));
-            card.addView(Ui.vspace(act, 6));
-            card.addView(Ui.iconBtn(act, R.drawable.ic_close, "退出登录", false, v -> {
-                if (ms == MusicSource.NETEASE) NeteaseSource.INSTANCE.logout();
-                else if (ms == MusicSource.QQ) QqSource.INSTANCE.logout();
-                else KugouSource.INSTANCE.logout();
-                MusicPrefs.setNickname("");
-                renderAccount();
-                loadDiscover();
-                toast("已退出登录");
-            }));
-        } else {
-            String benefit = ms == MusicSource.QQ
-                    ? "登录后可播会员歌曲的完整音质。"
-                    : "登录后可用：我的歌单、每日推荐、更高音质（" + ms.getLabel() + "）。";
-            card.addView(Ui.tv(act, benefit, 12, Ui.ink2(act)));
-            card.addView(Ui.vspace(act, 6));
-            card.addView(Ui.iconBtn(act, R.drawable.ic_check, "扫码登录", true, v -> showLogin(ms)));
-            card.addView(Ui.vspace(act, 6));
-            if (ms == MusicSource.NETEASE) {
-                card.addView(Ui.iconBtn(act, R.drawable.ic_edit, "手机号 + 密码登录", false, v -> showPasswordLogin()));
-                card.addView(Ui.vspace(act, 6));
+        for (final MusicSource ms : MusicSource.values()) {
+            LinearLayout row = Ui.row(act);
+            row.setPadding(0, Ui.dp(act, 7), 0, Ui.dp(act, 7));
+            row.setGravity(Gravity.CENTER_VERTICAL);
+            row.addView(Ui.tv(act, ms.getLabel(), 13, Ui.ink(act), Typeface.BOLD));
+            row.addView(Ui.hspace(act, 8));
+            boolean logged;
+            String nick;
+            if (ms == MusicSource.NETEASE) { logged = NeteaseSource.INSTANCE.getLoggedIn(); nick = MusicPrefs.getNickname(); }
+            else if (ms == MusicSource.QQ) {
+                QqSource.Session sess = QqSource.INSTANCE.getSession();
+                logged = QqSource.INSTANCE.getLoggedIn();
+                nick = sess == null ? "" : sess.getNickname();
             }
-            if (ms == MusicSource.NETEASE || ms == MusicSource.QQ) {
-                card.addView(Ui.iconBtn(act, R.drawable.ic_copy, "粘贴 Cookie 登录", false, v -> showCookieLogin(ms)));
+            else { logged = KugouSource.INSTANCE.getLoggedIn(); nick = MusicPrefs.getNickname(); }
+            row.addView(Ui.tv(act, logged ? (nick.isEmpty() ? "已登录" : "已登录 · " + nick) : "未登录", 11,
+                            logged ? Ui.green(act) : Ui.ink2(act)),
+                    new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1));
+            if (logged) {
+                TextView out = Ui.tv(act, "退出", 11, Ui.orange(act), Typeface.BOLD);
+                out.setPadding(Ui.dp(act, 10), Ui.dp(act, 4), Ui.dp(act, 10), Ui.dp(act, 4));
+                out.setBackground(Ui.pressable(act, Ui.round(act, Ui.surface2(act), 10), 10));
+                out.setOnClickListener(v -> {
+                    if (ms == MusicSource.NETEASE) NeteaseSource.INSTANCE.logout();
+                    else if (ms == MusicSource.QQ) QqSource.INSTANCE.logout();
+                    else KugouSource.INSTANCE.logout();
+                    MusicPrefs.setNickname("");
+                    renderAccount();
+                    loadDiscover();
+                    toast("已退出 " + ms.getLabel());
+                });
+                row.addView(out);
+            } else {
+                TextView in = Ui.tv(act, "登录", 11, Color.WHITE, Typeface.BOLD);
+                in.setPadding(Ui.dp(act, 12), Ui.dp(act, 4), Ui.dp(act, 12), Ui.dp(act, 4));
+                in.setBackground(Ui.pressable(act, Ui.round(act, Ui.blue(act), 10), 10));
+                in.setOnClickListener(v -> showLogin(ms));
+                row.addView(in);
             }
-            if (ms == MusicSource.KUGOU) {
-                card.addView(Ui.tv(act, "酷狗暂只支持扫码登录。", 11, Ui.ink2(act)));
-            }
+            card.addView(row);
         }
         accountHost.addView(card);
     }
@@ -982,6 +963,19 @@ public class MusicTab implements Bus.Listener {
         b.addView(Icon.view(act, iconRes, 18, Ui.ink(act)), new LinearLayout.LayoutParams(d, d));
         b.setOnClickListener(l);
         return b;
+    }
+
+    private TextView vipChip() {
+        TextView tv = Ui.tv(act, "VIP", 9, Ui.orange(act), Typeface.BOLD);
+        tv.setPadding(Ui.dp(act, 6), Ui.dp(act, 1), Ui.dp(act, 6), Ui.dp(act, 1));
+        tv.setBackground(Ui.round(act, Ui.withAlpha(Ui.orange(act), 0.15f), 6));
+        return tv;
+    }
+
+    private static String shortSource(MusicSource ms) {
+        if (ms == MusicSource.QQ) return "QQ";
+        if (ms == MusicSource.KUGOU) return "酷狗";
+        return "网易";
     }
 
     private static String fmtMs(long ms) {
