@@ -58,7 +58,7 @@ public final class SkyShizukuKeySender {
     public static String statusText() {
         if (!isAvailable()) return "Shizuku 未运行（请安装并启动 Shizuku）";
         if (!isGranted()) return "未授权 · 点击申请";
-        return session != null && session.isAlive() ? "已就绪 · 虚拟键盘已挂载" : "已授权 · 虚拟键盘待挂载";
+        return session != null && session.isAlive() ? "已就绪 · 虚拟键盘已挂载" : "已授权 · 就绪（发送时自动挂载并自动释放，不影响输入法）";
     }
 
     public static void requestPermission() {
@@ -66,6 +66,18 @@ public final class SkyShizukuKeySender {
     }
 
     public static void ensureService(Context ctx) { }
+
+    /**
+     * Remove the virtual keyboard device and drop the daemon session.
+     * Must be called after a key is sent: leaving a UHID keyboard attached makes
+     * Android treat the device as having a hardware keyboard, which suppresses
+     * the system soft keyboard (IME) until the device is removed.
+     */
+    public static synchronized void releaseSession() {
+        VkbdSession s = session;
+        session = null;
+        if (s != null) { try { s.close(); } catch (Throwable ignored) {} }
+    }
 
     public static void openShizukuApp(Context c) {
         try {
@@ -174,7 +186,7 @@ public final class SkyShizukuKeySender {
                 byte b = (keycode == KEYCODE_SHIFT_LEFT) ? VkbdSession.KEY_SHIFT : VkbdSession.KEY_SHIFT;
                 boolean ok = s.sendKey(b);
                 if (!ok) {
-                    session = null;
+                    releaseSession();
                     deliver(cb, false, "发送失败（虚拟键盘进程已退出，下次点击自动重建）");
                     return;
                 }
@@ -184,7 +196,13 @@ public final class SkyShizukuKeySender {
                     if (!isSky(fg)) msg.append("（注意：前台不是光遇）");
                 }
                 deliver(cb, true, msg.toString());
+                // Wait for vkbd's key-down 20ms + key-up, then tear the virtual
+                // keyboard down. A mounted UHID keyboard makes Android think a
+                // hardware keyboard is attached and hides the system IME.
+                try { Thread.sleep(320); } catch (InterruptedException ignored) {}
+                releaseSession();
             } catch (Throwable t) {
+                releaseSession();
                 deliver(cb, false, "发送异常：" + t.getClass().getSimpleName());
             }
         });

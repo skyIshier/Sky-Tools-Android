@@ -80,8 +80,20 @@ public final class VkbdSession {
 
     public boolean isAlive() { try { return process.alive(); } catch (Throwable t) { return false; } }
 
+    /**
+     * Release the virtual keyboard. Closing stdin makes vkbd send UHID_DESTROY
+     * and exit; process.destroy() is only a fallback (its fd-close also removes
+     * the UHID device). Android restores the soft keyboard once the device is gone.
+     */
     public void close() {
         try { stdin.close(); } catch (Throwable ignored) {}
+        // give the daemon a moment to finish its own UHID_DESTROY cleanly
+        try {
+            long end = System.currentTimeMillis() + 250;
+            while (isAlive() && System.currentTimeMillis() < end) {
+                try { Thread.sleep(20); } catch (InterruptedException e) { break; }
+            }
+        } catch (Throwable ignored) {}
         try { process.destroy(); } catch (Throwable ignored) {}
     }
 }
