@@ -68,6 +68,12 @@ class PlayerService : Service() {
 
     /** 歌词单独一条线程：慢歌词不再拖慢播放地址获取（点歌延迟的主因） */
     private val lyricIo = Executors.newSingleThreadExecutor()
+
+    /** 下一首地址预取线程（独立，绝不阻塞点歌路径） */
+    private val prefetchIo = Executors.newSingleThreadExecutor()
+
+    /** 预取的播放地址缓存 trackKey -> SongUrl */
+    private val urlCache = java.util.concurrent.ConcurrentHashMap<String, com.sky.companion.music.music.SongUrl>()
     private val random = Random()
     private val player = MediaPlayer()
     private var prepared = false
@@ -125,6 +131,7 @@ class PlayerService : Service() {
         abandonFocus()
         io.shutdownNow()
         lyricIo.shutdownNow()
+        prefetchIo.shutdownNow()
         super.onDestroy()
     }
 
@@ -288,8 +295,8 @@ class PlayerService : Service() {
                     Bus.changed()
                 }
             }
-            // 播放地址（多源分发）
-            val su = try { Sources.api(track.source).songUrl(track, MusicPrefs.quality) } catch (e: SourceException) {
+            // 播放地址：缓存优先 -> 本源重试 -> 换源兜底
+            val su = try { songUrlFor(track) } catch (e: SourceException) {
                 handler.post { if (gen == loadGen) failLoad(e.message ?: "拿不到播放地址") }
                 return@execute
             } catch (_: Exception) {
@@ -299,6 +306,41 @@ class PlayerService : Service() {
             if (gen != loadGen) return@execute
             // MediaPlayer 自己会跟 30x 重定向，解析直链纯属多余往返，直接给原始地址
             startPlayback(su.url, su.trial, su.format)
+            prefetchNext(gen)
+        }
+    }
+
+    /** 拿播放地址：预取缓存 -> 本源重试一次 -> 换其它源搜同名歌兜底（大厂式降级） */
+    private fun songUrlFor(track: com.sky.companion.music.music.Track): com.sky.companion.music.music.SongUrl {
+        urlCache[track.key]?.let { urlCache.remove(track.key); return it }
+        try { return Sources.api(track.source).songUrl(track, MusicPrefs.quality) } catch (_: Exception) { }
+        try { return Sources.api(track.source).songUrl(track, MusicPrefs.quality) } catch (_: Exception) { }
+        // 本源两次都失败：换源搜「歌名 + 第一位歌手」拿地址（当前歌的展示/歌词不变）
+        val lead = track.artists.firstOrNull()?.split("、")?.firstOrNull().orEmpty().trim()
+        val query = (track.name + " " + lead).trim()
+        for (alt in com.sky.companion.music.music.MusicSource.values()) {
+            if (alt == track.source) continue
+            try {
+                val hits = Sources.api(alt).search(query)
+                val t2 = hits.firstOrNull() ?: continue
+                val u = Sources.api(alt).songUrl(t2, MusicPrefs.quality)
+                if (u.url.isNotEmpty()) return u
+            } catch (_: Exception) { }
+        }
+        throw SourceException("拿不到播放地址，稍后再试")
+    }
+
+    /** 当前歌开播 8 秒后，后台预取队列下一首的地址（独立线程，不挡点歌） */
+    private fun prefetchNext(gen: Int) {
+        prefetchIo.execute {
+            try { Thread.sleep(8000) } catch (_: InterruptedException) { return@execute }
+            if (gen != loadGen) return@execute
+            val q = Bus.queue
+            val i = Bus.index
+            val nx = if (i + 1 < q.size) q[i + 1] else null ?: return@execute
+            if (urlCache.containsKey(nx.key)) return@execute
+            if (urlCache.size > 8) urlCache.clear()
+            runCatching { urlCache[nx.key] = Sources.api(nx.source).songUrl(nx, MusicPrefs.quality) }
         }
     }
 

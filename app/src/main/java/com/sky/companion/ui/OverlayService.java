@@ -2416,7 +2416,7 @@ public class OverlayService extends Service {
                 {"ic_next", "下一首播放"},
                 {"ic_music", "加入队列（末尾）"},
                 {"ic_play", "立即播放"},
-                {"ic_lyrics", "加入歌单（网易云）"},
+                {"ic_lyrics", "收藏到网易云歌单"},
         };
         for (int i = 0; i < opts.length; i++) {
             final int w = i;
@@ -2732,7 +2732,7 @@ public class OverlayService extends Service {
             hideMusicLyricWindow();
             toast("歌词浮窗已关闭");
         } else if (showMusicLyricWindow()) {
-            toast("歌词浮窗已开启 · 默认透明，点歌词出背景和控制，拖动移动");
+            toast("浮窗默认透明 · 点歌词出控制，拖动移动，拖左下角◢缩放");
         }
     }
 
@@ -2752,8 +2752,6 @@ public class OverlayService extends Service {
         musicWinTitle.setSingleLine(true);
         musicWinTitle.setShadowLayer(4, 2, 2, 0xCC000000);
         head.addView(musicWinTitle, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1));
-        head.addView(winChip("大小", v -> cycleWinSize()));
-        head.addView(Ui.hspace(this, 6));
         head.addView(winChip("A-", v -> {
             com.sky.companion.music.MusicPrefs.setLyricSizeSp(Math.max(13f, com.sky.companion.music.MusicPrefs.getLyricSizeSp() - 2f));
             rebuildMusicWindowContent();
@@ -2782,11 +2780,23 @@ public class OverlayService extends Service {
         host.addView(musicWinScroll, new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f));
 
-        int k0 = com.sky.companion.music.MusicPrefs.getLyricWinScale();
-        float wf0 = k0 == 0 ? 0.72f : k0 == 1 ? 0.86f : 0.96f;
-        float hf0 = k0 == 0 ? 0.42f : k0 == 1 ? 0.52f : 0.62f;
-        int h = (int) (getResources().getDisplayMetrics().heightPixels * hf0);
-        WindowManager.LayoutParams p = baseParams((int) (sw() * wf0), h, false);
+        // 左下角缩放手柄：拖动上下左右自由放大缩小（右上角固定）
+        TextView grip = Ui.tv(this, "◢", 14, Ui.withAlpha(Color.WHITE, 0.85f), Typeface.BOLD);
+        grip.setPadding(Ui.dp(this, 8), Ui.dp(this, 4), Ui.dp(this, 2), Ui.dp(this, 2));
+        grip.setShadowLayer(3, 1, 1, 0xAA000000);
+        android.widget.FrameLayout gripWrap = new android.widget.FrameLayout(this);
+        gripWrap.addView(grip, new android.widget.FrameLayout.LayoutParams(
+                android.view.ViewGroup.LayoutParams.WRAP_CONTENT, android.view.ViewGroup.LayoutParams.WRAP_CONTENT));
+        host.addView(gripWrap, new LinearLayout.LayoutParams(
+                android.view.ViewGroup.LayoutParams.WRAP_CONTENT, android.view.ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        int sh0 = getResources().getDisplayMetrics().heightPixels;
+        int w0 = com.sky.companion.music.MusicPrefs.getLyricWinW();
+        int h0 = com.sky.companion.music.MusicPrefs.getLyricWinH();
+        if (w0 <= 0 || h0 <= 0) { w0 = (int) (sw() * 0.86f); h0 = (int) (sh0 * 0.52f); }
+        w0 = Math.max((int) (sw() * 0.35f), Math.min((int) (sw() * 0.98f), w0));
+        h0 = Math.max((int) (sh0 * 0.25f), Math.min((int) (sh0 * 0.80f), h0));
+        WindowManager.LayoutParams p = baseParams(w0, h0, false);
         p.flags |= WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL;
         p.x = com.sky.companion.music.MusicPrefs.getLyricWinX() != Integer.MIN_VALUE
                 ? com.sky.companion.music.MusicPrefs.getLyricWinX() : (int) (sw() * 0.07f);
@@ -2798,8 +2808,9 @@ public class OverlayService extends Service {
         musicWinFor = "";
         musicWinCur = -1;
         musicWinChrome = false;
-        // 拖拽/点击挂在歌词区域，标题行控制按钮保持可点
+        // 拖拽/点击挂在歌词区域，标题行控制按钮保持可点；左下角手柄负责缩放
         attachWinDrag(musicWinScroll, p);
+        attachWinResize(gripWrap, p);
         applyWinChrome();
         rebuildMusicWindowContent();
         startMusicTick();
@@ -2827,18 +2838,36 @@ public class OverlayService extends Service {
         head.setVisibility(musicWinChrome ? View.VISIBLE : View.GONE);
     }
 
-    /** 浮窗大小三档循环 S / M / L */
-    private void cycleWinSize() {
-        int k = (com.sky.companion.music.MusicPrefs.getLyricWinScale() + 1) % 3;
-        com.sky.companion.music.MusicPrefs.setLyricWinScale(k);
-        float wf = k == 0 ? 0.72f : k == 1 ? 0.86f : 0.96f;
-        float hf = k == 0 ? 0.42f : k == 1 ? 0.52f : 0.62f;
-        if (musicWinParams != null && musicWinView != null) {
-            musicWinParams.width = (int) (sw() * wf);
-            musicWinParams.height = (int) (getResources().getDisplayMetrics().heightPixels * hf);
-            try { wm.updateViewLayout(musicWinView, musicWinParams); } catch (Exception ignored) { }
-        }
-        toast("浮窗大小：" + (k == 0 ? "小" : k == 1 ? "中" : "大"));
+    /** 左下角手柄拖动缩放：往左拉变宽、往下拉变高，右上角固定，范围钳制后记忆 */
+    private void attachWinResize(final View view, final WindowManager.LayoutParams p) {
+        final float[] downX = {0f}, downY = {0f};
+        final int[] startW = {0}, startH = {0}, startX = {0};
+        view.setOnTouchListener((v, e) -> {
+            switch (e.getActionMasked()) {
+                case MotionEvent.ACTION_DOWN:
+                    downX[0] = e.getRawX(); downY[0] = e.getRawY();
+                    startW[0] = p.width; startH[0] = p.height; startX[0] = p.x;
+                    return true;
+                case MotionEvent.ACTION_MOVE: {
+                    float dx = e.getRawX() - downX[0], dy = e.getRawY() - downY[0];
+                    int minW = (int) (sw() * 0.35f), maxW = (int) (sw() * 0.98f);
+                    int sh = getResources().getDisplayMetrics().heightPixels;
+                    int minH = (int) (sh * 0.25f), maxH = (int) (sh * 0.80f);
+                    p.width = Math.max(minW, Math.min(maxW, startW[0] - (int) dx));
+                    p.height = Math.max(minH, Math.min(maxH, startH[0] + (int) dy));
+                    p.x = startX[0] + (startW[0] - p.width); // 右上角锚定
+                    try { wm.updateViewLayout(musicWinView, p); } catch (Exception ignored) { }
+                    return true;
+                }
+                case MotionEvent.ACTION_UP:
+                    com.sky.companion.music.MusicPrefs.setLyricWinW(p.width);
+                    com.sky.companion.music.MusicPrefs.setLyricWinH(p.height);
+                    toast("浮窗 " + (p.width * 100 / Math.max(1, sw())) + "% 宽 · 已记住");
+                    return true;
+                default:
+                    return false;
+            }
+        });
     }
 
     /** 浮窗拖动（存独立位置）；无移动的抬起 = 切换透明/背景 */

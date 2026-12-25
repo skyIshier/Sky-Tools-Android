@@ -365,7 +365,7 @@ public class MusicTab implements Bus.Listener {
 
     private void showTrackMenuSheet(final Track t) {
         new Sheet.Builder(act).setTitle(t.getName())
-                .setItems(new String[]{"下一首播放", "加入队列（末尾）", "立即播放", "加入歌单（网易云）"}, (d, w) -> {
+                .setItems(new String[]{"下一首播放", "加入队列（末尾）", "立即播放", "收藏到网易云歌单"}, (d, w) -> {
                     PlayerService ps = PlayerService.getInstance();
                     if (w == 0) {
                         if (ps != null) { ps.insertNext(t); toast("已排到下一首"); }
