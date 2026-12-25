@@ -1,8 +1,11 @@
 package com.sky.companion.music.music
 
+import com.sky.companion.music.MusicCore
 import com.sky.companion.music.lyrics.LyricLine
 import com.sky.companion.music.lyrics.LyricParser
+import com.sky.companion.music.net.Eapi
 import com.sky.companion.music.net.Http
+import com.sky.companion.music.net.QqAppChannel
 import com.sky.companion.music.net.getJsonCompat
 import com.sky.companion.music.net.longOf
 import com.sky.companion.music.net.obj
@@ -21,8 +24,161 @@ object QqSource : SourceApi {
     private const val REFERER = "https://y.qq.com/"
     private val guid = (java.util.UUID.randomUUID().mostSignificantBits and Long.MAX_VALUE).toString().take(10)
 
-    override val loggedIn: Boolean get() = false
-    override fun loadAccount(): Boolean = false
+    // ------------------------------------------------------------- 会话（扫码登录后）
+
+    class Session(
+        val uin: String,
+        val key: String,
+        val loginType: Int,
+        val nickname: String,
+        val avatarUrl: String,
+    )
+
+    @Volatile var session: Session? = null
+        private set
+
+    private val sessionFile get() = java.io.File(MusicCore.app.filesDir, "qq_session.json")
+
+    init {
+        runCatching {
+            val f = sessionFile
+            if (f.isFile) {
+                val o = JSONObject(String(f.readBytes(), Charsets.UTF_8))
+                session = Session(
+                    o.optString("uin"), o.optString("key"), o.optInt("loginType", 2),
+                    o.optString("nickname"), o.optString("avatar"),
+                ).takeIf { it.key.isNotEmpty() }
+            }
+        }
+    }
+
+    private fun saveSession(s: Session?) {
+        session = s
+        runCatching {
+            if (s == null) sessionFile.delete()
+            else sessionFile.writeText(
+                JSONObject().put("uin", s.uin).put("key", s.key).put("loginType", s.loginType)
+                    .put("nickname", s.nickname).put("avatar", s.avatarUrl).toString(),
+                Charsets.UTF_8,
+            )
+        }
+    }
+
+    fun logout() = saveSession(null)
+
+    override val loggedIn: Boolean get() = session != null
+    override fun loadAccount(): Boolean = session != null
+
+    private fun cookieHeader(): String = session?.let {
+        "qqmusic_uin=${it.uin}; qqmusic_key=${it.key}; login_type=${it.loginType}"
+    } ?: ""
+
+    /** QQ 的 g_tk 哈希（标准 hash33） */
+    private fun hash33(s: String): Int {
+        var h = 5381
+        for (c in s) h += (h shl 5) + c.code
+        return h and 0x7fffffff
+    }
+
+    // ------------------------------------------------------------- 扫码登录
+
+    /** CreateQRCode：返回 (qrId, base64 jpeg) */
+    fun createQr(): Pair<String, String>? {
+        val param = JSONObject().put("tmeAppID", "qqmusic").put("ct", 19).put("cv", 2201)
+        val payload = JSONObject()
+            .put("comm", JSONObject().put("ct", 23).put("cv", 0))
+            .put("req_0", JSONObject().put("module", "music.login.LoginServer")
+                .put("method", "CreateQRCode").put("param", param))
+        val resp = Http.postJson("https://u.y.qq.com/cgi-bin/musicu.fcg", payload.toString(), referer = REFERER) ?: return null
+        val root = parseLoose(resp) ?: return null
+        val block = root.optJSONObject("req_0") ?: return null
+        val code = if (root.optLong("code", -1) != 0L) root.optLong("code") else block.optLong("code", -1)
+        if (code != 0L) return null
+        val data = block.optJSONObject("data") ?: return null
+        val id = data.optString("qrcodeID")
+        val encoded = data.optString("qrcode")
+        if (id.isEmpty() || encoded.isEmpty()) return null
+        return id to encoded.substringAfter(',', encoded)
+    }
+
+    /**
+     * 手机确认后的会话完成（移植自 QqAppSession.complete，简化掉续期）：
+     * 先用票换正式登录（拿 Cookie），失败退回直接验证手机推来的 key。
+     */
+    fun completeSession(payload: JSONObject, qrId: String): Session? {
+        val values = payload.optJSONObject("cookies") ?: return null
+        val user = values.optJSONObject("qqmusic_uin")?.optString("value").orEmpty()
+        val ticket = values.optJSONObject("qqmusic_key")?.optString("value").orEmpty()
+        if (!user.matches(Regex("[1-9][0-9]{0,18}")) || ticket.isEmpty() || ticket.any { it == '\r' || it == '\n' || it == ';' }) {
+            return null
+        }
+        // 1. 换票 Login
+        val exchange = JSONObject()
+            .put("comm", JSONObject().put("ct", 19).put("cv", 2201).put("tmeLoginType", 6))
+            .put("req_0", JSONObject().put("module", "music.login.LoginServer").put("method", "Login")
+                .put("param", JSONObject()
+                    .put("musicid", user.toLong()).put("qrCodeID", qrId).put("token", ticket)
+                    .put("loginType", 6).put("needCookie", 1)))
+        val exResp = Http.postJson("https://u.y.qq.com/cgi-bin/musicu.fcg", exchange.toString(), referer = REFERER)
+        val exRoot = exResp?.let { parseLoose(it) }
+        val exBlock = exRoot?.optJSONObject("req_0")
+        val exData = exBlock?.optJSONObject("data")
+        val exOk = exRoot?.optLong("code", -1) == 0L && exBlock?.optLong("code", -1) == 0L && exData != null
+        if (exOk) {
+            val id = exData!!.optString("musicid").ifEmpty { exData.optString("str_musicid") }
+            val key = exData.optString("musickey")
+            if (verifySession(id, key, exData)) {
+                val s = Session(id, key, exData.optInt("loginType", 2), pickNick(exData), pickAvatar(exData))
+                saveSession(s)
+                return s
+            }
+        }
+        // 2. 直接验证手机推来的 key
+        if (verifySession(user, ticket, JSONObject())) {
+            val s = Session(user, ticket, 2, "", "")
+            saveSession(s)
+            return s
+        }
+        return null
+    }
+
+    /** GetLoginUserInfo 验证会话有效性并取昵称/头像 */
+    private fun verifySession(uin: String, key: String, from: JSONObject): Boolean {
+        if (uin.isEmpty() || key.isEmpty()) return false
+        val payload = JSONObject()
+            .put("comm", JSONObject().put("ct", 19).put("cv", 2201)
+                .put("uin", uin).put("authst", key).put("g_tk", hash33(key)))
+            .put("req_0", JSONObject().put("module", "music.UserInfo.userInfoServer")
+                .put("method", "GetLoginUserInfo").put("param", JSONObject()))
+        val resp = Http.postJson("https://u.y.qq.com/cgi-bin/musicu.fcg", payload.toString(),
+            cookie = cookieHeader(), referer = REFERER) ?: return false
+        val root = parseLoose(resp) ?: return false
+        val block = root.optJSONObject("req_0")
+        if (root.optLong("code", -1) != 0L || block?.optLong("code", -1) != 0L) return false
+        return true
+    }
+
+    private fun pickNick(data: JSONObject): String {
+        for (f in listOf("nick", "nickname", "nickName")) data.optString(f).takeIf { it.isNotEmpty() }?.let { return it }
+        for (n in listOf("info", "userInfo", "userinfo", "base")) {
+            val child = data.optJSONObject(n) ?: continue
+            for (f in listOf("nick", "nickname", "nickName")) child.optString(f).takeIf { it.isNotEmpty() }?.let { return it }
+            child.optJSONObject("base")?.let { base ->
+                for (f in listOf("nick", "nickname", "nickName")) base.optString(f).takeIf { it.isNotEmpty() }?.let { return it }
+            }
+        }
+        return ""
+    }
+
+    private fun pickAvatar(data: JSONObject): String {
+        val value = listOf("headurl", "headUrl", "logo", "avatarUrl", "avatar")
+            .firstNotNullOfOrNull { data.optString(it).takeIf { v -> v.isNotEmpty() } } ?: ""
+        return when {
+            value.startsWith("//") -> "https:$value"
+            value.startsWith("http://") -> "https://" + value.substring(5)
+            else -> value
+        }
+    }
 
     // ------------------------------------------------------------- musicu.fcg
 
@@ -158,6 +314,27 @@ object QqSource : SourceApi {
     // ------------------------------------------------------------- 播放地址（免登录 vkey）
 
     override fun songUrl(track: Track, quality: String): SongUrl {
+        // 1. 登录了：desktop UrlGetVkey（会员歌给完整音频）
+        session?.let { s ->
+            val files = Quality.qqFiles(quality)
+            val params = JSONObject()
+                .put("guid", guid).put("uin", s.uin).put("ctx", 0)
+                .put("filename", JSONArray().apply { for ((prefix, ext) in files) put("$prefix${track.id}.$ext") })
+                .put("songmid", JSONArray().apply { repeat(files.size) { put(track.id) } })
+                .put("songtype", JSONArray().apply { repeat(files.size) { put(0) } })
+            val comm = JSONObject().put("ct", 19).put("cv", 2201)
+                .put("uin", s.uin).put("authst", s.key).put("g_tk", hash33(s.key)).put("tmeLoginType", s.loginType)
+            val request = JSONObject()
+                .put("comm", comm)
+                .put("req_0", JSONObject().put("module", "music.vkey.GetVkey")
+                    .put("method", "UrlGetVkey").put("param", params))
+            val resp = Http.postJson("https://u.y.qq.com/cgi-bin/musicu.fcg", request.toString(),
+                cookie = cookieHeader(), referer = REFERER)
+            val root = resp?.let { parseLoose(it) }
+            val data = root?.optJSONObject("req_0")?.optJSONObject("data")
+            parseVkey(data)?.let { return it }
+        }
+        // 2. 免登录 web 兜底
         val files = Quality.qqFiles(quality)
         val params = JSONObject()
             .put("guid", guid).put("uin", 0).put("ctx", 0)

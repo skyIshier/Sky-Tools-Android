@@ -36,6 +36,8 @@ import com.sky.companion.music.MusicPrefs;
 import com.sky.companion.music.music.KugouSource;
 import com.sky.companion.music.music.MusicSource;
 import com.sky.companion.music.music.NeteaseSource;
+import com.sky.companion.music.music.QqSource;
+import com.sky.companion.music.net.QqAppChannel;
 import com.sky.companion.music.music.Playlist;
 import com.sky.companion.music.music.Sources;
 import com.sky.companion.music.music.Track;
@@ -64,6 +66,8 @@ public class MusicTab implements Bus.Listener {
     private TextView titleView, artistView, qualityView, stateView, posView, durView;
     private SeekBar seek;
     private boolean userSeeking = false;
+
+    private int loginGen = 0;
 
     // —— 搜索 / 发现 ——
     private LinearLayout resultsHost, discoverHost, accountHost, historyHost;
@@ -495,29 +499,34 @@ public class MusicTab implements Bus.Listener {
                 new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1));
         card.addView(row);
         card.addView(Ui.vspace(act, 6));
-        if (ms == MusicSource.QQ) {
-            card.addView(Ui.tv(act, "QQ 音乐音源为免登录使用（搜索、榜单、试听），无需登录。", 12, Ui.ink2(act)));
+        boolean loggedIn;
+        String nick;
+        if (ms == MusicSource.NETEASE) { loggedIn = NeteaseSource.INSTANCE.getLoggedIn(); nick = MusicPrefs.getNickname(); }
+        else if (ms == MusicSource.QQ) {
+            QqSource.Session sess = QqSource.INSTANCE.getSession();
+            loggedIn = QqSource.INSTANCE.getLoggedIn();
+            nick = sess == null ? "" : sess.getNickname();
+        }
+        else { loggedIn = KugouSource.INSTANCE.getLoggedIn(); nick = MusicPrefs.getNickname(); }
+        if (loggedIn) {
+            card.addView(Ui.tv(act, nick == null || nick.isEmpty() ? "已登录" : "已登录 · " + nick, 12, Ui.green(act), Typeface.BOLD));
+            card.addView(Ui.vspace(act, 6));
+            card.addView(Ui.iconBtn(act, R.drawable.ic_close, "退出登录", false, v -> {
+                if (ms == MusicSource.NETEASE) NeteaseSource.INSTANCE.logout();
+                else if (ms == MusicSource.QQ) QqSource.INSTANCE.logout();
+                else KugouSource.INSTANCE.logout();
+                MusicPrefs.setNickname("");
+                renderAccount();
+                loadDiscover();
+                toast("已退出登录");
+            }));
         } else {
-            boolean loggedIn = ms == MusicSource.NETEASE
-                    ? NeteaseSource.INSTANCE.getLoggedIn()
-                    : KugouSource.INSTANCE.getLoggedIn();
-            if (loggedIn) {
-                String nick = MusicPrefs.getNickname();
-                card.addView(Ui.tv(act, nick.isEmpty() ? "已登录" : "已登录 · " + nick, 12, Ui.green(act), Typeface.BOLD));
-                card.addView(Ui.vspace(act, 6));
-                card.addView(Ui.iconBtn(act, R.drawable.ic_close, "退出登录", false, v -> {
-                    if (ms == MusicSource.NETEASE) NeteaseSource.INSTANCE.logout();
-                    else KugouSource.INSTANCE.logout();
-                    MusicPrefs.setNickname("");
-                    renderAccount();
-                    loadDiscover();
-                    toast("已退出登录");
-                }));
-            } else {
-                card.addView(Ui.tv(act, "登录后可用：我的歌单、每日推荐、更高音质（" + ms.getLabel() + "）。", 12, Ui.ink2(act)));
-                card.addView(Ui.vspace(act, 6));
-                card.addView(Ui.iconBtn(act, R.drawable.ic_check, "扫码登录", true, v -> showLogin(ms)));
-            }
+            String benefit = ms == MusicSource.QQ
+                    ? "登录后可播会员歌曲的完整音质。"
+                    : "登录后可用：我的歌单、每日推荐、更高音质（" + ms.getLabel() + "）。";
+            card.addView(Ui.tv(act, benefit, 12, Ui.ink2(act)));
+            card.addView(Ui.vspace(act, 6));
+            card.addView(Ui.iconBtn(act, R.drawable.ic_check, "扫码登录", true, v -> showLogin(ms)));
         }
         accountHost.addView(card);
     }
@@ -527,66 +536,143 @@ public class MusicTab implements Bus.Listener {
     private void showLogin(MusicSource ms) {
         LinearLayout host = Ui.col(act);
         host.setGravity(Gravity.CENTER_HORIZONTAL);
-        TextView tip = Ui.tv(act, ms == MusicSource.NETEASE ? "用网易云音乐 App 扫码" : "用酷狗音乐 App 扫码",
+        TextView tip = Ui.tv(act, ms == MusicSource.NETEASE ? "用网易云音乐 App 扫码"
+                : ms == MusicSource.KUGOU ? "用酷狗音乐 App 扫码" : "用 QQ 音乐 App 扫码",
                 15, Ui.ink(act), Typeface.BOLD);
         tip.setGravity(Gravity.CENTER);
         host.addView(tip);
-        ImageView qr = new ImageView(act);
+        final ImageView qr = new ImageView(act);
         qr.setBackground(Ui.round(act, Color.WHITE, 14));
         qr.setPadding(Ui.dp(act, 8), Ui.dp(act, 8), Ui.dp(act, 8), Ui.dp(act, 8));
         host.addView(qr, new LinearLayout.LayoutParams(Ui.dp(act, 220), Ui.dp(act, 220)));
-        TextView status = Ui.tv(act, "正在获取二维码…", 13, Ui.blue(act), Typeface.BOLD);
+        final TextView status = Ui.tv(act, "正在获取二维码…", 13, Ui.blue(act), Typeface.BOLD);
         status.setGravity(Gravity.CENTER);
         host.addView(status);
+        final int[] gen = {0};
         final boolean[] alive = {true};
+        final TextView refresh = Ui.tv(act, "刷新二维码", 13, Ui.blue(act), Typeface.BOLD);
+        refresh.setPadding(Ui.dp(act, 10), Ui.dp(act, 8), Ui.dp(act, 10), Ui.dp(act, 2));
+        refresh.setGravity(Gravity.CENTER);
+        refresh.setOnClickListener(v -> {
+            v.performHapticFeedback(android.view.HapticFeedbackConstants.VIRTUAL_KEY);
+            status.setText("正在获取二维码…");
+            runLogin(ms, qr, status, gen, alive);
+        });
+        host.addView(refresh);
         Dialog d = new Sheet.Builder(act).setTitle("扫码登录").setView(host)
                 .setNegativeButton("取消", null).show();
         d.setOnDismissListener(dl -> alive[0] = false);
-        io.execute(() -> {
-            try {
-                if (ms == MusicSource.NETEASE) {
+        runLogin(ms, qr, status, gen, alive);
+    }
+
+    /** 启动一轮登录流程（每轮一个独立线程，不占用共享 io；gen 不匹配时旧线程自行退出） */
+    private void runLogin(MusicSource ms, ImageView qr, TextView status, int[] gen, boolean[] alive) {
+        gen[0] = ++loginGen;
+        final int my = gen[0];
+        new Thread(() -> {
+            if (ms == MusicSource.NETEASE) {
+                try {
                     String key = NeteaseSource.INSTANCE.createQrKey();
-                    if (key == null) { post(status, "二维码获取失败，请重试"); return; }
-                    Bitmap bmp = qrBitmap(NeteaseSource.INSTANCE.qrUrl(key), 560);
-                    postImg(qr, bmp);
-                    for (int i = 0; i < 150 && alive[0]; i++) {
+                    if (key == null) { post(status, my, gen, "二维码获取失败，点下方刷新重试"); return; }
+                    postImg(qr, qrBitmap(NeteaseSource.INSTANCE.qrUrl(key), 560), my, gen);
+                    post(status, my, gen, "等待扫码…");
+                    for (int i = 0; i < 150 && alive[0] && my == gen[0]; i++) {
                         Thread.sleep(1600);
-                        if (!alive[0]) return;
+                        if (!alive[0] || my != gen[0]) return;
                         kotlin.Pair<Integer, String> pr = NeteaseSource.INSTANCE.pollQr(key);
                         int code = pr.getFirst() == null ? 801 : pr.getFirst();
                         if (code == 803 && pr.getSecond() != null) {
                             NeteaseSource.INSTANCE.saveCookie(pr.getSecond());
                             try { NeteaseSource.INSTANCE.loadAccount(); } catch (Throwable ignored) { }
-                            postDone(alive, "登录成功");
+                            loginDone(alive, gen, my);
                             return;
                         }
-                        String msg = code == 802 ? "已扫码，请在手机上确认" : code == 800 ? "二维码已过期，请重新打开" : "等待扫码…";
-                        post(status, msg);
-                        if (code == 800) return;
+                        if (code == 802) post(status, my, gen, "已扫码，请在手机上确认");
+                        else if (code == 800) { post(status, my, gen, "二维码已过期，点下方刷新重试"); return; }
                     }
-                } else {
+                } catch (Throwable t) { post(status, my, gen, "登录失败：" + t.getClass().getSimpleName()); }
+            } else if (ms == MusicSource.KUGOU) {
+                try {
                     kotlin.Pair<String, String> cr = KugouSource.INSTANCE.createQr();
-                    if (cr == null) { post(status, "二维码获取失败，请重试"); return; }
+                    if (cr == null) { post(status, my, gen, "二维码获取失败，点下方刷新重试"); return; }
                     byte[] bytes = android.util.Base64.decode(cr.getSecond(), android.util.Base64.DEFAULT);
-                    Bitmap bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.length);
-                    postImg(qr, bmp);
-                    for (int i = 0; i < 150 && alive[0]; i++) {
+                    postImg(qr, BitmapFactory.decodeByteArray(bytes, 0, bytes.length), my, gen);
+                    post(status, my, gen, "等待扫码…");
+                    for (int i = 0; i < 150 && alive[0] && my == gen[0]; i++) {
                         Thread.sleep(1600);
-                        if (!alive[0]) return;
+                        if (!alive[0] || my != gen[0]) return;
                         kotlin.Pair<Integer, ?> pr = KugouSource.INSTANCE.pollQr(cr.getFirst());
                         int code = pr.getFirst() == null ? 1 : pr.getFirst();
                         if (code == 4) {
                             try { KugouSource.INSTANCE.loadAccount(); } catch (Throwable ignored) { }
-                            postDone(alive, "登录成功");
+                            loginDone(alive, gen, my);
                             return;
                         }
-                        String msg = code == 2 ? "已扫码，请在手机上确认" : "等待扫码…";
-                        post(status, msg);
+                        if (code == 2) post(status, my, gen, "已扫码，请在手机上确认");
                     }
+                } catch (Throwable t) { post(status, my, gen, "登录失败：" + t.getClass().getSimpleName()); }
+            } else {
+                // QQ：MQTT/WebSocket 授权通道，事件驱动
+                QqAppChannel channel = new QqAppChannel();
+                try {
+                    kotlin.Pair<String, String> cr = QqSource.INSTANCE.createQr();
+                    if (cr == null) { post(status, my, gen, "二维码获取失败，点下方刷新重试"); return; }
+                    byte[] bytes = android.util.Base64.decode(cr.getSecond(), android.util.Base64.DEFAULT);
+                    postImg(qr, BitmapFactory.decodeByteArray(bytes, 0, bytes.length), my, gen);
+                    post(status, my, gen, "请用 QQ 音乐 App 扫码");
+                    channel.connect(cr.getFirst());
+                    long deadline = System.currentTimeMillis() + 180_000L;
+                    while (alive[0] && my == gen[0] && System.currentTimeMillis() < deadline) {
+                        QqAppChannel.Event ev = channel.next(deadline);
+                        if (ev == null) continue;
+                        String type = ev.getType() == null ? "" : ev.getType();
+                        if ("scanned".equals(type)) post(status, my, gen, "已扫码，请在手机上确认");
+                        else if ("timeout".equals(type)) { post(status, my, gen, "二维码已过期，点下方刷新重试"); return; }
+                        else if ("canceled".equals(type)) { post(status, my, gen, "手机上已取消，点下方刷新重试"); return; }
+                        else if ("loginFailed".equals(type)) post(status, my, gen, "登录被拒，请重试");
+                        else if ("cookies".equals(type)) {
+                            org.json.JSONObject payload = null;
+                            try { payload = new org.json.JSONObject(new String(ev.getPayload(), java.nio.charset.StandardCharsets.UTF_8)); }
+                            catch (Throwable ignored) { }
+                            final boolean ok = payload != null && QqSource.INSTANCE.completeSession(payload, cr.getFirst()) != null;
+                            handler.post(() -> {
+                                if (my != gen[0]) return;
+                                if (ok) {
+                                    alive[0] = false;
+                                    toast("QQ 音乐登录成功");
+                                    renderAccount();
+                                    loadDiscover();
+                                } else {
+                                    status.setText("登录验证失败，请刷新重试");
+                                }
+                            });
+                            return;
+                        }
+                    }
+                } catch (Throwable t) {
+                    post(status, my, gen, "登录失败：" + t.getClass().getSimpleName());
+                } finally {
+                    try { channel.close(); } catch (Throwable ignored) { }
                 }
-            } catch (Throwable t) {
-                post(status, "登录失败：" + t.getClass().getSimpleName());
             }
+        }, "music-login").start();
+    }
+
+    private void post(final TextView tv, final int my, final int[] gen, final String s) {
+        handler.post(() -> { if (my == gen[0]) tv.setText(s); });
+    }
+
+    private void postImg(final ImageView iv, final Bitmap b, final int my, final int[] gen) {
+        handler.post(() -> { if (my == gen[0] && b != null) iv.setImageBitmap(b); });
+    }
+
+    private void loginDone(final boolean[] alive, final int[] gen, final int my) {
+        handler.post(() -> {
+            if (my != gen[0]) return;
+            alive[0] = false;
+            toast("登录成功");
+            renderAccount();
+            loadDiscover();
         });
     }
 
@@ -598,16 +684,6 @@ public class MusicTab implements Bus.Listener {
         handler.post(() -> {
             if (destroyed || b == null) return;
             iv.setImageBitmap(b);
-        });
-    }
-
-    private void postDone(final boolean[] alive, final String msg) {
-        handler.post(() -> {
-            if (destroyed) return;
-            alive[0] = false;
-            toast(msg);
-            renderAccount();
-            loadDiscover();
         });
     }
 

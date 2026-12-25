@@ -96,8 +96,13 @@ public class OverlayService extends Service {
     private boolean panelFocusable = false;
     private long eventsNextBoundary = Long.MAX_VALUE;
     private String lastTaskDay = "";
-    private TextView musicTitle, musicArtist, musicState;
+    private TextView musicTitle, musicArtist, musicState, musicSearchStatus;
     private ImageView musicPlayIcon;
+    private EditText musicQueryEt;
+    private LinearLayout musicResultsHost;
+    private java.util.List<com.sky.companion.music.music.Track> musicResults = new java.util.ArrayList<>();
+    private final java.util.concurrent.ExecutorService musicIo =
+            java.util.concurrent.Executors.newSingleThreadExecutor();
     private String eventsDayKey = "";
     private String wingsStatusText = "";
     private boolean wingsLoading = false;
@@ -235,6 +240,7 @@ public class OverlayService extends Service {
 
     @Override public void onDestroy() {
         hideImeAndDropFocus();
+        try { musicIo.shutdownNow(); } catch (Throwable ignored) { }
         stopTick(); dismissPrompt(); removeCalibration();
         dismissMiniCard();
         hideQuickBalls();
@@ -819,7 +825,7 @@ public class OverlayService extends Service {
     }
     /** Tabs that contain an EditText directly in the panel (need a focusable window + IME). */
     private boolean tabHasInput(String t) {
-        return "tasks".equals(t) || "wings".equals(t);
+        return "tasks".equals(t) || "wings".equals(t) || "music".equals(t);
     }
 
     /** Apply focusable / IME flags to the panel window (in place when already added).
@@ -1759,8 +1765,60 @@ public class OverlayService extends Service {
     private View buildMusicTab() {
         LinearLayout col = Ui.col(this);
         col.addView(Ui.tv(this, "音乐", 16, Ui.ink(this), Typeface.BOLD));
-        col.addView(Ui.tv(this, "迷你播放 · 搜索去主界面音乐页", 10, Ui.ink2(this)));
+        col.addView(Ui.tv(this, "面板内直接搜索点歌 · 点击播放，长按下一首播放", 10, Ui.ink2(this)));
         col.addView(Ui.vspace(this, 8));
+
+        // 搜索卡
+        LinearLayout sc = Ui.card(this, 12);
+        LinearLayout sr = Ui.row(this);
+        musicQueryEt = new EditText(this);
+        musicQueryEt.setHint("搜歌名 / 歌手");
+        musicQueryEt.setTextSize(13);
+        musicQueryEt.setTextColor(Ui.ink(this));
+        musicQueryEt.setHintTextColor(Ui.ink2(this));
+        musicQueryEt.setBackground(Ui.roundStroke(this, Ui.surface2(this), Ui.divider(this), 12));
+        musicQueryEt.setPadding(Ui.dp(this, 10), Ui.dp(this, 7), Ui.dp(this, 10), Ui.dp(this, 7));
+        musicQueryEt.setSingleLine(true);
+        musicQueryEt.setImeOptions(android.view.inputmethod.EditorInfo.IME_ACTION_SEARCH);
+        musicQueryEt.setInputType(android.text.InputType.TYPE_CLASS_TEXT);
+        musicQueryEt.setOnTouchListener((v, e) -> {
+            if (e.getActionMasked() == MotionEvent.ACTION_DOWN) {
+                applyPanelInputMode(true);
+                musicQueryEt.post(() -> focusInputAndShowIme(musicQueryEt));
+            }
+            return false;
+        });
+        musicQueryEt.setOnClickListener(v -> { applyPanelInputMode(true); focusInputAndShowIme(musicQueryEt); });
+        musicQueryEt.setOnFocusChangeListener((v, has) -> {
+            if (has) focusInputAndShowIme(musicQueryEt);
+            else maybeExitInputMode();
+        });
+        musicQueryEt.setOnEditorActionListener((v, actionId, ev) -> {
+            int ime = actionId & android.view.inputmethod.EditorInfo.IME_MASK_ACTION;
+            if (ime == android.view.inputmethod.EditorInfo.IME_ACTION_SEARCH
+                    || ime == android.view.inputmethod.EditorInfo.IME_ACTION_GO) {
+                doMusicSearch();
+                return true;
+            }
+            return false;
+        });
+        sr.addView(musicQueryEt, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1));
+        sr.addView(Ui.hspace(this, 6));
+        sr.addView(Ui.iconBtn(this, R.drawable.ic_search, "搜索", true, v -> doMusicSearch()),
+                new LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+        sc.addView(sr);
+        sc.addView(Ui.vspace(this, 4));
+        musicSearchStatus = Ui.tv(this, "当前音源：" + com.sky.companion.music.music.Sources.getSelected().getLabel(), 10, Ui.ink2(this));
+        sc.addView(musicSearchStatus);
+        col.addView(sc);
+        col.addView(Ui.vspace(this, 6));
+
+        // 结果列表
+        musicResultsHost = Ui.col(this);
+        col.addView(musicResultsHost);
+        col.addView(Ui.vspace(this, 6));
+
+        // 迷你播放卡
         LinearLayout card = Ui.card(this, 14);
         musicTitle = Ui.tv(this, "未在播放", 15, Ui.ink(this), Typeface.BOLD);
         musicTitle.setSingleLine(true);
@@ -1795,25 +1853,24 @@ public class OverlayService extends Service {
         card.addView(cr);
         col.addView(card);
         col.addView(Ui.vspace(this, 8));
+
+        // 打开音乐页 + 音质
         LinearLayout acts = Ui.row(this);
-        acts.addView(Ui.iconBtn(this, R.drawable.ic_music, "打开音乐页", true, v -> {
+        acts.addView(Ui.iconBtn(this, R.drawable.ic_music, "音乐页", true, v -> {
             try {
-                Intent i = new Intent(this, MainActivity.class)
+                Intent i2 = new Intent(this, MainActivity.class)
                         .setFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                         .putExtra("open_tab", "music");
-                startActivity(i);
+                startActivity(i2);
                 collapse();
             } catch (Exception ignored) { }
         }), new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1));
         acts.addView(Ui.hspace(this, 6));
         String[] qNames = {"音质·标准", "音质·高清", "音质·无损"};
         String[] qKeys = {"standard", "exhigh", "lossless"};
-        int cur = 0;
-        for (int i = 0; i < qKeys.length; i++) if (qKeys[i].equals(com.sky.companion.music.MusicPrefs.getQuality())) cur = i;
-        final int start = cur;
-        LinearLayout qBtn = Ui.iconBtn(this, R.drawable.ic_quality, qNames[start], false, v -> {
+        LinearLayout qBtn = Ui.iconBtn(this, R.drawable.ic_quality, qualityName(), false, v -> {
             int now = 0;
-            for (int i = 0; i < qKeys.length; i++) if (qKeys[i].equals(com.sky.companion.music.MusicPrefs.getQuality())) now = i;
+            for (int k = 0; k < qKeys.length; k++) if (qKeys[k].equals(com.sky.companion.music.MusicPrefs.getQuality())) now = k;
             int nx = (now + 1) % qKeys.length;
             com.sky.companion.music.MusicPrefs.setQuality(qKeys[nx]);
             ((LinearLayout) v).removeAllViews();
@@ -1824,8 +1881,86 @@ public class OverlayService extends Service {
         });
         acts.addView(qBtn, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1));
         col.addView(acts);
+
+        renderMusicResults();
         updateMusicLive();
         return col;
+    }
+
+    private String qualityName() {
+        String q = com.sky.companion.music.MusicPrefs.getQuality();
+        if ("standard".equals(q)) return "音质·标准";
+        if ("lossless".equals(q)) return "音质·无损";
+        return "音质·高清";
+    }
+
+    private void doMusicSearch() {
+        if (musicQueryEt == null) return;
+        final String q = musicQueryEt.getText().toString().trim();
+        if (q.isEmpty()) { toast("先输入要搜的歌名"); return; }
+        onInputFocusLost(); // 收起键盘并恢复非聚焦，游戏保持可触摸
+        if (musicSearchStatus != null) musicSearchStatus.setText("搜索中…");
+        musicResults.clear();
+        renderMusicResults();
+        musicIo.execute(() -> {
+            java.util.List<com.sky.companion.music.music.Track> res;
+            String err = null;
+            try { res = com.sky.companion.music.music.Sources.api().search(q); }
+            catch (Throwable t) {
+                res = new java.util.ArrayList<>();
+                err = t.getMessage() == null ? t.getClass().getSimpleName() : t.getMessage();
+            }
+            final java.util.List<com.sky.companion.music.music.Track> found = res;
+            final String error = err;
+            handler.post(() -> {
+                if (!expanded) return;
+                musicResults.clear();
+                musicResults.addAll(found);
+                if (musicSearchStatus != null)
+                    musicSearchStatus.setText(error != null ? "搜索失败：" + error
+                            : "“" + q + "” · " + found.size() + " 条 · 音源 " + com.sky.companion.music.music.Sources.getSelected().getLabel());
+                renderMusicResults();
+            });
+        });
+    }
+
+    private void renderMusicResults() {
+        if (musicResultsHost == null) return;
+        musicResultsHost.removeAllViews();
+        int max = Math.min(musicResults.size(), 30);
+        for (int i = 0; i < max; i++) {
+            final com.sky.companion.music.music.Track t = musicResults.get(i);
+            final int idx = i;
+            LinearLayout row = Ui.row(this);
+            row.setPadding(Ui.dp(this, 4), Ui.dp(this, 4), Ui.dp(this, 4), Ui.dp(this, 4));
+            row.setBackground(Ui.pressable(this, Ui.round(this, Color.TRANSPARENT, 12), 12));
+            LinearLayout mid = Ui.col(this);
+            TextView name = Ui.tv(this, t.getName(), 12, Ui.ink(this), Typeface.BOLD);
+            name.setSingleLine(true);
+            TextView sub = Ui.tv(this, t.getArtistText(), 10, Ui.ink2(this));
+            sub.setSingleLine(true);
+            mid.addView(name);
+            mid.addView(sub);
+            row.addView(mid, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1));
+            if (t.getVip()) row.addView(Ui.tv(this, "VIP", 9, Ui.orange(this), Typeface.BOLD));
+            row.setOnClickListener(v -> playMusicResult(idx));
+            row.setOnLongClickListener(v -> {
+                PlayerService ps = PlayerService.getInstance();
+                if (ps != null) { ps.insertNext(t); return true; }
+                playMusicResult(idx);
+                return true;
+            });
+            musicResultsHost.addView(row);
+        }
+    }
+
+    private void playMusicResult(int idx) {
+        if (idx < 0 || idx >= musicResults.size()) return;
+        onInputFocusLost();
+        com.sky.companion.music.Bus.setPending(musicResults, idx);
+        PlayerService.start(this, PlayerService.ACTION_PLAY_QUEUE);
+        updateMusicLive();
+        toast("已开始播放");
     }
 
     private LinearLayout miniBtn(int iconRes, View.OnClickListener l) {
