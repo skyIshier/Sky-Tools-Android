@@ -91,6 +91,7 @@ public class OverlayService extends Service {
     private Calendar calSelected = null;
     private TextView fallCountdownView;
     private TextView miniFallView;
+    private boolean panelFocusable = false;
     private long eventsNextBoundary = Long.MAX_VALUE;
     private String eventsDayKey = "";
     private String wingsStatusText = "";
@@ -492,7 +493,9 @@ public class OverlayService extends Service {
         settings = Prefs.settings(this);
         lastAnimatedTab = null;
         panelView = buildPanel();
-        panelParams = baseParams(calcPanelWidth(), calcPanelHeight(), false);
+        panelParams = baseParams(calcPanelWidth(), calcPanelHeight(), tabHasInput(tab));
+        panelFocusable = tabHasInput(tab);
+        if (panelFocusable) panelParams.softInputMode = WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE;
         applyGlass(panelParams);
         applyPanelGeometry(false);
         try { wm.addView(panelView, panelParams); } catch (Exception ignored) {}
@@ -507,6 +510,7 @@ public class OverlayService extends Service {
 
     private void collapse() {
         if (!expanded) return;
+        hideImeAndDropFocus();
         stopTick(); dismissPrompt(); removeCalibration();
         View old = panelView;
         panelView = null;
@@ -738,6 +742,16 @@ public class OverlayService extends Service {
             try { wm.removeView(old); } catch (Exception ignored) {}
             panelView = buildPanel();
             panelParams.width = w; panelParams.height = h; panelParams.x = x; panelParams.y = y;
+            if (tabHasInput(tab)) {
+                panelParams.flags &= ~(WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE | WindowManager.LayoutParams.FLAG_ALT_FOCUSABLE_IM);
+                panelParams.softInputMode = WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE;
+                panelFocusable = true;
+            } else {
+                panelParams.flags |= WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE;
+                panelParams.flags &= ~WindowManager.LayoutParams.FLAG_ALT_FOCUSABLE_IM;
+                panelParams.softInputMode = WindowManager.LayoutParams.SOFT_INPUT_STATE_UNSPECIFIED;
+                panelFocusable = false;
+            }
             try { wm.addView(panelView, panelParams); } catch (Exception ignored) {}
             panelView.setScaleX(0.92f); panelView.setScaleY(0.92f); panelView.setAlpha(0f);
             panelView.animate().scaleX(1f).scaleY(1f).alpha(1f).setDuration(230)
@@ -794,11 +808,88 @@ public class OverlayService extends Service {
             tabBar.addView(item, lp);
         }
     }
+    /** Tabs that contain an EditText directly in the panel (need a focusable window + IME). */
+    private boolean tabHasInput(String t) {
+        return "tasks".equals(t) || "wings".equals(t);
+    }
+
+    /** Apply focusable / IME flags to the panel window (in place when already added). */
+    private void applyPanelInputMode(boolean focusable) {
+        if (panelParams == null) return;
+        int mask = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE | WindowManager.LayoutParams.FLAG_ALT_FOCUSABLE_IM;
+        int want = focusable ? 0 : WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE;
+        if (panelFocusable == focusable && (panelParams.flags & mask) == want) return;
+        panelFocusable = focusable;
+        panelParams.flags = (panelParams.flags & ~mask) | want;
+        panelParams.softInputMode = focusable
+                ? (WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE | WindowManager.LayoutParams.SOFT_INPUT_STATE_UNSPECIFIED)
+                : WindowManager.LayoutParams.SOFT_INPUT_STATE_UNSPECIFIED;
+        if (panelView != null && expanded) {
+            try { wm.updateViewLayout(panelView, panelParams); } catch (Exception ignored) {}
+        }
+    }
+
+    /** Show the IME for an EditText inside the panel (window must be focusable first). */
+    private void focusInputAndShowIme(EditText et) {
+        if (et == null) return;
+        if (!panelFocusable) applyPanelInputMode(true);
+        et.setFocusable(true); et.setFocusableInTouchMode(true);
+        et.requestFocus();
+        try {
+            InputMethodManager imm = (InputMethodManager) getSystemService(INPUT_METHOD_SERVICE);
+            if (imm != null) imm.showSoftInput(et, InputMethodManager.SHOW_IMPLICIT);
+        } catch (Exception ignored) {}
+        et.postDelayed(() -> {
+            try {
+                InputMethodManager imm = (InputMethodManager) getSystemService(INPUT_METHOD_SERVICE);
+                if (imm != null && panelFocusable) imm.showSoftInput(et, InputMethodManager.SHOW_IMPLICIT);
+            } catch (Exception ignored) {}
+        }, 120);
+    }
+
+    /** Hide the IME and drop panel focus (used when leaving input tabs / collapsing). */
+    private void hideImeAndDropFocus() {
+        try {
+            InputMethodManager imm = (InputMethodManager) getSystemService(INPUT_METHOD_SERVICE);
+            if (imm != null && panelView != null) imm.hideSoftInputFromWindow(panelView.getWindowToken(), 0);
+        } catch (Exception ignored) {}
+        try {
+            if (panelView != null) {
+                View f = panelView.findFocus();
+                if (f != null) f.clearFocus();
+            }
+        } catch (Exception ignored) {}
+    }
+
     private void openTab(String key) {
+        boolean wasInput = tabHasInput(tab);
+        boolean nowInput = tabHasInput(key);
+        if (wasInput && !nowInput) hideImeAndDropFocus();
         tab = key;
+        applyPanelInputMode(nowInput);
         rebuildTabs();
         refreshContentReset();
+        if (nowInput) {
+            // grab focus into the first field so the keyboard can open with a tap
+            contentHost.postDelayed(() -> {
+                if (!expanded || !tabHasInput(tab)) return;
+                EditText et = contentHost.getChildCount() > 0 ? findEditTextIn(contentHost) : null;
+                if (et != null) { applyPanelInputMode(true); et.setFocusable(true); et.setFocusableInTouchMode(true); }
+            }, 80);
+        }
         resetAutoCollapse();
+    }
+
+    private EditText findEditTextIn(View v) {
+        if (v instanceof EditText) return (EditText) v;
+        if (v instanceof ViewGroup) {
+            ViewGroup g = (ViewGroup) v;
+            for (int i = 0; i < g.getChildCount(); i++) {
+                EditText r = findEditTextIn(g.getChildAt(i));
+                if (r != null) return r;
+            }
+        }
+        return null;
     }
     private void refreshContent() { refreshInner(true); }
 
@@ -1343,6 +1434,17 @@ public class OverlayService extends Service {
             et.setBackground(null);
             et.setSingleLine(true);
             et.setPadding(0, Ui.dp(this, 6), 0, Ui.dp(this, 6));
+            et.setFocusable(true);
+            et.setFocusableInTouchMode(true);
+            et.setOnTouchListener((v, e) -> {
+                if (e.getActionMasked() == MotionEvent.ACTION_DOWN) {
+                    applyPanelInputMode(true);
+                    et.post(() -> focusInputAndShowIme(et));
+                }
+                return false;
+            });
+            et.setOnClickListener(v -> { applyPanelInputMode(true); focusInputAndShowIme(et); });
+            et.setOnFocusChangeListener((v, has) -> { if (has) { applyPanelInputMode(true); focusInputAndShowIme(et); } });
             et.addTextChangedListener(new android.text.TextWatcher() {
                 @Override public void beforeTextChanged(CharSequence cs, int st, int c, int a) {}
                 @Override public void onTextChanged(CharSequence cs, int st, int b, int c) {}
@@ -1476,6 +1578,17 @@ public class OverlayService extends Service {
         pid.setBackground(Ui.roundStroke(this, Ui.surface2(this), Ui.divider(this), 12));
         pid.setPadding(Ui.dp(this, 10), Ui.dp(this, 8), Ui.dp(this, 10), Ui.dp(this, 8));
         pid.setSingleLine(true);
+        pid.setFocusable(true);
+        pid.setFocusableInTouchMode(true);
+        pid.setOnTouchListener((v, e) -> {
+            if (e.getActionMasked() == MotionEvent.ACTION_DOWN) {
+                applyPanelInputMode(true);
+                pid.post(() -> focusInputAndShowIme(pid));
+            }
+            return false;
+        });
+        pid.setOnClickListener(v -> { applyPanelInputMode(true); focusInputAndShowIme(pid); });
+        pid.setOnFocusChangeListener((v, has) -> { if (has) { applyPanelInputMode(true); focusInputAndShowIme(pid); } });
         pid.addTextChangedListener(new android.text.TextWatcher() {
             @Override public void beforeTextChanged(CharSequence s2, int a, int b, int d2) {}
             @Override public void onTextChanged(CharSequence s2, int a, int b, int d2) {}
