@@ -1161,6 +1161,7 @@ public class OverlayService extends Service {
     private int quickIcon(String kind) {
         if (kind == null) return R.drawable.ic_spark;
         if (kind.equals("daily")) return R.drawable.ic_bell;
+        if (kind.equals("net")) return R.drawable.ic_netoff;
         if (kind.equals("card:tasks")) return R.drawable.ic_tasks;
         if (kind.equals("card:calendar")) return R.drawable.ic_calendar;
         if (kind.startsWith("tab:")) {
@@ -3088,6 +3089,7 @@ public class OverlayService extends Service {
     private void runQuickFloating(Prefs.QuickAction qa) {
         if (qa.kind == null) return;
         if (qa.kind.equals("daily")) { runDailyAction(); return; }
+        if (qa.kind.equals("net")) { toggleNetFromOverlay(); return; }
         if (qa.kind.equals("card:tasks")) { openMiniCard("tasks"); return; }
         if (qa.kind.equals("card:calendar")) { openMiniCard("calendar"); return; }
         if (qa.kind.equals("calibrate")) { startCalibration(); return; }

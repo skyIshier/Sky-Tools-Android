@@ -149,10 +149,13 @@ object NeteaseSource : SourceApi {
         if (cover.isEmpty()) cover = raw.optString("cover")
         val dur = track.optLong("duration", 0).takeIf { it > 0 }
             ?: track.optLong("dt", 0).takeIf { it > 0 } ?: raw.optLong("songLength", 0)
+        // fee: 0=免费 1=VIP（非会员试听）4=购买专辑 8=低音质免费
+        val fee = track.optInt("fee", raw.optInt("fee", 0))
+        val vip = fee == 1
         return Track(
             source = MusicSource.NETEASE, id = id.toString(), name = name, artists = artists,
             album = albumName, albumId = albumId, coverUrl = cover.replaceFirst("http://", "https://"),
-            durationMs = dur, vip = false, artistIds = artistIds,
+            durationMs = dur, vip = vip, artistIds = artistIds,
         )
     }
 

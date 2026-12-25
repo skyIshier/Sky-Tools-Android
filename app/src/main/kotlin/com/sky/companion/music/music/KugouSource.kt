@@ -257,7 +257,9 @@ object KugouSource : SourceApi {
             source = MusicSource.KUGOU, id = hash, name = title, artists = nameList,
             album = value("album_name", "albumName", "AlbumName").ifEmpty { album.optString("album_name") },
             albumId = value("album_id", "albumId", "AlbumID").ifEmpty { album.optString("album_id").ifEmpty { album.optString("albumId") } },
-            coverUrl = fixImage(cover), durationMs = ms, vip = false,
+            coverUrl = fixImage(cover), durationMs = ms,
+            // pay_type 1 = 单曲付费（VIP），0/2/8 等按免费处理
+            vip = song.optInt("pay_type", 0) == 1 || song.optInt("is_vip", 0) == 1,
         )
     }
 

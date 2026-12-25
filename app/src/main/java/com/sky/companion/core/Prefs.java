@@ -173,6 +173,7 @@ public final class Prefs {
         l.add(new QuickAction("q2", "日历", "tab:calendar"));
         l.add(new QuickAction("q3", "任务", "tab:tasks"));
         l.add(new QuickAction("q4", "备忘", "tab:notes"));
+        l.add(new QuickAction("q5", "断网丢包", "net"));
         return l;
     }
 
@@ -196,7 +197,16 @@ public final class Prefs {
             JSONArray arr = new JSONArray(sp(c).getString("quick_actions_json", ""));
             for (int i = 0; i < arr.length(); i++) out.add(QuickAction.from(arr.getJSONObject(i)));
         } catch (Exception ignored) {}
-        if (out.isEmpty()) out = defaultQuick();
+        if (out.isEmpty()) {
+            out = defaultQuick();
+        } else {
+            // 迁移：补齐后加的默认动作（如断网丢包），老配置也能看到新浮球
+            java.util.Set<String> have = new java.util.HashSet<>();
+            for (QuickAction q : out) have.add(q.id);
+            for (QuickAction d : defaultQuick()) {
+                if (!have.contains(d.id)) out.add(d);
+            }
+        }
         return out;
     }
 

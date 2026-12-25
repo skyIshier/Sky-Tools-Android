@@ -1405,6 +1405,7 @@ public class MainActivity extends Activity {
         }
         if (kind.startsWith("global:")) return R.drawable.ic_layers;
         if (kind.equals("calibrate")) return R.drawable.ic_height;
+        if (kind.equals("net")) return R.drawable.ic_netoff;
         return R.drawable.ic_spark;
     }
 
