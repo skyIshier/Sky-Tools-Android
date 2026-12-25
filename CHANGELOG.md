@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.22.0-beta4（音乐模块融合 · 本地测试版，未发布）
+- 修复点歌后应用无响应（ANR）：player.reset() 原来在主线程执行，上一首歌还在
+  慢速连接时点下一首会卡死主线程；现在 reset / stop / release / 重定向解析 /
+  setDataSource / prepareAsync 全部移到后台线程，主线程零播放器重操作
+- 修复重定向解析从未生效：之前在主线程跑会被 NetworkOnMainThreadException
+  静默吞掉，现在真正在后台解析出最终直链再交给播放器
+
 ## 1.22.0-beta3（音乐模块融合 · 本地测试版，未发布）
 - 悬浮窗音乐页完全重做（对齐 MskyMusic 悬浮窗的五视图结构）：
   - 分段栏：播放 / 歌词 / 发现 / 搜索 / 队列

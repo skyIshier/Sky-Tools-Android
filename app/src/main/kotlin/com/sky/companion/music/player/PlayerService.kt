@@ -117,7 +117,8 @@ class PlayerService : Service() {
         instance = null
         try { unregisterReceiver(noisyReceiver) } catch (_: Exception) { }
         tickerStop()
-        runCatching { player.release() }
+        val pl = player
+        Thread { runCatching { pl.release() } }.start()
         session?.release()
         abandonFocus()
         io.shutdownNow()
@@ -231,8 +232,10 @@ class PlayerService : Service() {
     }
 
     fun stopAll() {
-        try { player.stop() } catch (_: Exception) { }
-        player.reset()
+        io.execute {
+            runCatching { player.stop() }
+            runCatching { player.reset() }
+        }
         prepared = false
         Bus.state = Bus.State.STOPPED
         Bus.setPosition(0)
@@ -249,7 +252,9 @@ class PlayerService : Service() {
         autoplay = true
         prepared = false
         coverBitmap = null
-        try { player.reset() } catch (_: Exception) { }
+        // NOTE: player.reset() MUST run on the io thread. Calling it on the main
+        // thread while the previous prepare is still connecting blocks the UI
+        // thread on the player's internal lock and ANRs the whole app.
         Bus.state = Bus.State.LOADING
         Bus.trial = false
         Bus.playingQuality = ""
@@ -262,6 +267,9 @@ class PlayerService : Service() {
         updateSessionMetadata()
 
         io.execute {
+            runCatching { player.reset() }
+            if (gen != loadGen) return@execute
+
             // 歌词（失败不影响播放）
             val lyric = try { Sources.api(track.source).lyrics(track) } catch (_: Exception) { null }
             handler.post {
@@ -278,11 +286,12 @@ class PlayerService : Service() {
                 handler.post { if (gen == loadGen) failLoad("拿不到播放地址，稍后再试") }
                 return@execute
             }
-            handler.post {
-                if (gen != loadGen) return@post
-                val resolved = try { Http.resolveRedirects(su.url) } catch (_: Exception) { su.url }
-                startPlayback(resolved, su.trial, su.format)
-            }
+            if (gen != loadGen) return@execute
+            // 重定向解析也是网络调用，必须在 io 线程（之前在主线程只会被
+            // NetworkOnMainThreadException 吞掉，从未真正解析过）
+            val resolved = try { Http.resolveRedirects(su.url) } catch (_: Exception) { su.url }
+            if (gen != loadGen) return@execute
+            startPlayback(resolved, su.trial, su.format)
         }
     }
 
