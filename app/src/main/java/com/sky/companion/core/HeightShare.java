@@ -63,24 +63,6 @@ public final class HeightShare {
         return sb.toString();
     }
 
-    /** Compact a numeric string for the share card: cap decimals, strip trailing zeros. */
-    private static String fmt(String v, int decimals) {
-        if (v == null || v.isEmpty()) return "-";
-        try {
-            java.math.BigDecimal bd = new java.math.BigDecimal(v.trim());
-            if (bd.scale() > decimals) bd = bd.setScale(decimals, java.math.RoundingMode.HALF_UP);
-            bd = bd.stripTrailingZeros();
-            return bd.toPlainString();
-        } catch (Throwable t) { return v; }
-    }
-
-    private static int blend(int c1, int c2, float ratio) {
-        int r = (int) (Color.red(c1) * (1 - ratio) + Color.red(c2) * ratio);
-        int g = (int) (Color.green(c1) * (1 - ratio) + Color.green(c2) * ratio);
-        int b = (int) (Color.blue(c1) * (1 - ratio) + Color.blue(c2) * ratio);
-        return Color.rgb(r, g, b);
-    }
-
     private static File shareDir(Context c) {
         File d = new File(c.getCacheDir(), "share");
         if (!d.exists()) d.mkdirs();
@@ -108,120 +90,143 @@ public final class HeightShare {
         } catch (Throwable t) { return false; }
     }
 
-    /** Render the share card (dark gradient, accent numbers, range bar). */
+    /** Share card following the sky-tools.html layout: full-precision values
+     *  (long numbers wrap onto extra lines, never truncated), no role/QR ID on the card. */
     public static Bitmap card(Context c, HeightDecoder.Result r) {
         if (r == null) return null;
-        int accent = 0xFF4A97FF; // brand accent (theme-independent share card)
-        Bitmap bmp = Bitmap.createBitmap(CARD_W, CARD_H, Bitmap.Config.ARGB_8888);
+        final int W = 1080;
+        final float PAD = 96f, RX = W - PAD, CW = RX - PAD;
+        final int ACCENT = 0xFF4A97FF;
+        final int TEXT = 0xFFF2F6FF, TEXT2 = 0xFF9AA7BD, TEXT3 = 0xFF7D8AA0;
+        final int BORDER = 0x2EFFFFFF, SURFACE = 0x14FFFFFF;
+
+        Typeface sansB = Typeface.create("sans-serif", Typeface.BOLD);
+        Typeface sansN = Typeface.create("sans-serif", Typeface.NORMAL);
+        Typeface monoB = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD);
+
+        Paint valP = new Paint(Paint.ANTI_ALIAS_FLAG);
+        valP.setTypeface(monoB); valP.setTextSize(38f);
+        java.util.List<String> curLines = wrap(valP, r.current, CW - 64f);
+        java.util.List<String> maxLines = wrap(valP, r.max, CW - 64f);
+        java.util.List<String> minLines = wrap(valP, r.min, CW - 64f);
+        Paint parP = new Paint(Paint.ANTI_ALIAS_FLAG);
+        parP.setTypeface(monoB); parP.setTextSize(34f);
+        java.util.List<String> sLines = wrap(parP, String.valueOf(r.scale), CW - 64f);
+        java.util.List<String> hLines = wrap(parP, String.valueOf(r.height), CW - 64f);
+
+        float panelH = 24f + (36f + curLines.size() * 42f + 20f) + (36f + maxLines.size() * 42f + 20f)
+                + (36f + minLines.size() * 42f) + 24f;
+        float paramH = 24f + (30f + sLines.size() * 38f + 20f) + (30f + hLines.size() * 38f) + 24f;
+        int H = Math.round(PAD + 268f + panelH + 42f + paramH + 230f);
+
+        Bitmap bmp = Bitmap.createBitmap(W, H, Bitmap.Config.ARGB_8888);
         Canvas cv = new Canvas(bmp);
 
         Paint bg = new Paint(Paint.ANTI_ALIAS_FLAG);
-        bg.setShader(new LinearGradient(0, 0, CARD_W, CARD_H,
+        bg.setShader(new LinearGradient(0, 0, W, H,
                 new int[]{0xFF111622, 0xFF0D1626, 0xFF0A1018}, null, Shader.TileMode.CLAMP));
-        cv.drawRect(0, 0, CARD_W, CARD_H, bg);
-        Paint orb = new Paint(Paint.ANTI_ALIAS_FLAG);
-        orb.setColor(blend(accent, 0xFF000000, 0.35f));
-        orb.setAlpha(70);
-        cv.drawCircle(CARD_W * 0.86f, CARD_H * 0.12f, 460, orb);
-        orb.setAlpha(34);
-        cv.drawCircle(CARD_W * 0.12f, CARD_H * 0.92f, 380, orb);
-
-        float pad = 76;
-        TextPaint tp = new TextPaint(Paint.ANTI_ALIAS_FLAG);
-        tp.setTypeface(Typeface.create("sans-serif", Typeface.BOLD));
-
-        tp.setColor(0xFFFFFFFF); tp.setTextSize(54);
-        cv.drawText("SkyTools", pad, 132, tp);
-        tp.setColor(0xFF9AA7BD); tp.setTextSize(30); tp.setTypeface(Typeface.create("sans-serif", Typeface.NORMAL));
-        cv.drawText("HEIGHT MEASUREMENT", pad, 186, tp);
-
-        RectF plate = new RectF(pad, 250, CARD_W - pad, CARD_H - 210);
-        Paint plateP = new Paint(Paint.ANTI_ALIAS_FLAG);
-        plateP.setColor(0x1AFFFFFF);
-        cv.drawRoundRect(plate, 48, 48, plateP);
-        Paint stroke = new Paint(Paint.ANTI_ALIAS_FLAG);
-        stroke.setStyle(Paint.Style.STROKE);
-        stroke.setStrokeWidth(2);
-        stroke.setColor(0x33FFFFFF);
-        cv.drawRoundRect(plate, 48, 48, stroke);
-
-        tp.setTypeface(Typeface.create("sans-serif", Typeface.BOLD));
-        tp.setColor(0xFF9AA7BD); tp.setTextSize(32);
-        cv.drawText("当前身高", pad + 56, 356, tp);
-
-        // Auto-fit the big number: long decimal strings used to overflow the card.
-        String cur = fmt(r.current, 6);
-        float availW = CARD_W - (pad + 52) - (pad + 56);
-        float size = 210f;
-        tp.setTextSize(size);
-        while (tp.measureText(cur) > availW && size > 88f) { size -= 4f; tp.setTextSize(size); }
-        int dec = 6;
-        while (tp.measureText(cur) > availW && dec > 0) { dec--; cur = fmt(r.current, dec); }
-        while (tp.measureText(cur) > availW && cur.length() > 4) cur = cur.substring(0, cur.length() - 5) + "…";
-        cv.drawText(cur, pad + 52, 566, tp);
-
-        tp.setColor(0xFFE8EEF9); tp.setTextSize(52);
-        cv.drawText("号数 " + r.currentNum, pad + 60, 646, tp);
+        cv.drawRect(0, 0, W, H, bg);
+        Paint frame = new Paint(Paint.ANTI_ALIAS_FLAG);
+        frame.setStyle(Paint.Style.STROKE); frame.setStrokeWidth(3f); frame.setColor(BORDER);
+        cv.drawRoundRect(new RectF(48, 48, W - 48, H - 48), 28, 28, frame);
 
         Paint div = new Paint(Paint.ANTI_ALIAS_FLAG);
-        div.setColor(0x22FFFFFF);
-        cv.drawRect(pad + 56, 702, CARD_W - pad - 56, 704, div);
+        div.setColor(BORDER); div.setStrokeWidth(2f);
+        Paint plate = new Paint(Paint.ANTI_ALIAS_FLAG); plate.setColor(SURFACE);
+        Paint plateStroke = new Paint(Paint.ANTI_ALIAS_FLAG);
+        plateStroke.setStyle(Paint.Style.STROKE); plateStroke.setStrokeWidth(2f); plateStroke.setColor(BORDER);
 
-        drawRange(cv, pad + 56, 760, CARD_W - pad * 2 - 112, r, accent);
+        // header: title / subtitle / divider / date
+        float y = PAD;
+        Paint tp = new Paint(Paint.ANTI_ALIAS_FLAG); tp.setTypeface(sansB);
+        tp.setColor(0xFFFFFFFF); tp.setTextSize(64f);
+        drawTop(cv, tp, "SkyTools 身高", PAD, y); y += 100f;
+        tp.setTypeface(sansN); tp.setColor(TEXT2); tp.setTextSize(34f);
+        drawTop(cv, tp, "当前 / 最高 / 最低一览", PAD, y); y += 60f;
+        cv.drawLine(PAD, y, RX, y, div); y += 44f;
+        tp.setTypeface(sansN); tp.setColor(TEXT3); tp.setTextSize(28f);
+        drawTop(cv, tp, nowText(), PAD, y); y += 64f;
 
-        float y = 930;
-        y = drawRow(cv, pad + 56, y, "最高", fmt(r.max, 4) + "（号数 " + r.maxNum + "）");
-        y = drawRow(cv, pad + 56, y, "最低", fmt(r.min, 4) + "（号数 " + r.minNum + "）");
-        if (!TextUtils.isEmpty(r.roleId)) y = drawRow(cv, pad + 56, y, "角色 ID", r.roleId);
-        y = drawRow(cv, pad + 56, y, "scale", String.format(Locale.US, "%.4f", r.scale));
-        y = drawRow(cv, pad + 56, y, "height", String.format(Locale.US, "%.4f", r.height));
+        // panel 1: current / max / min, full values
+        cv.drawRoundRect(new RectF(PAD, y, RX, y + panelH), 18, 18, plate);
+        cv.drawRoundRect(new RectF(PAD, y, RX, y + panelH), 18, 18, plateStroke);
+        Paint labP = new Paint(Paint.ANTI_ALIAS_FLAG);
+        labP.setTypeface(sansB); labP.setColor(TEXT3); labP.setTextSize(26f);
+        Paint numP = new Paint(Paint.ANTI_ALIAS_FLAG);
+        numP.setTypeface(sansN); numP.setColor(TEXT3); numP.setTextSize(24f);
+        float iy = y + 24f;
+        iy = valueBlock(cv, iy, "当前身高", "号数 " + r.currentNum, curLines, ACCENT, valP, 42f, labP, numP, PAD + 32f, RX - 32f) + 20f;
+        iy = valueBlock(cv, iy, "最高可达", "号数 " + r.maxNum, maxLines, TEXT, valP, 42f, labP, numP, PAD + 32f, RX - 32f) + 20f;
+        iy = valueBlock(cv, iy, "最低可达", "号数 " + r.minNum, minLines, TEXT, valP, 42f, labP, numP, PAD + 32f, RX - 32f);
+        y += panelH + 42f;
 
-        tp.setColor(0xFF7D8AA0); tp.setTextSize(28); tp.setTypeface(Typeface.create("sans-serif", Typeface.NORMAL));
-        cv.drawText("测量时间 " + nowText(), pad, CARD_H - 130, tp);
-        tp.setColor(0x66FFFFFF); tp.setTextSize(26);
-        cv.drawText("SkyTools · 光遇伴侣工具箱", pad, CARD_H - 82, tp);
+        // panel 2: scale / height, full values
+        cv.drawRoundRect(new RectF(PAD, y, RX, y + paramH), 16, 16, plate);
+        cv.drawRoundRect(new RectF(PAD, y, RX, y + paramH), 16, 16, plateStroke);
+        float py = y + 24f;
+        Paint kP = new Paint(Paint.ANTI_ALIAS_FLAG);
+        kP.setTypeface(sansN); kP.setColor(TEXT2); kP.setTextSize(26f);
+        drawTop(cv, kP, "scale", PAD + 32f, py); py += 30f;
+        parP.setColor(TEXT);
+        for (String l : sLines) { drawTop(cv, parP, l, PAD + 32f, py); py += 38f; }
+        py += 20f;
+        drawTop(cv, kP, "height", PAD + 32f, py); py += 30f;
+        for (String l : hLines) { drawTop(cv, parP, l, PAD + 32f, py); py += 38f; }
+
+        // footer: formula + brand
+        float fy = H - 150f;
+        cv.drawLine(PAD, fy, RX, fy, div);
+        Paint fP = new Paint(Paint.ANTI_ALIAS_FLAG);
+        fP.setTypeface(sansN); fP.setColor(TEXT3); fP.setTextSize(26f);
+        drawTop(cv, fP, "身高计算：当前 = 7.6 − 8.3 × scale − 3 × height", PAD, fy + 28f);
+        Paint fP2 = new Paint(Paint.ANTI_ALIAS_FLAG);
+        fP2.setTypeface(sansN); fP2.setColor(0x66FFFFFF); fP2.setTextSize(24f);
+        drawTop(cv, fP2, "SkyTools · 光遇伴侣工具箱", PAD, fy + 70f);
         return bmp;
     }
 
-    private static void drawRange(Canvas cv, float x, float y, float w, HeightDecoder.Result r, int accent) {
-        Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
-        p.setColor(0xFF8A97AD); p.setTextSize(30); p.setTypeface(Typeface.create("sans-serif", Typeface.NORMAL));
-        cv.drawText("最低 " + fmt(r.min, 2), x, y, p);
-        p.setTextAlign(Paint.Align.RIGHT);
-        cv.drawText("最高 " + fmt(r.max, 2), x + w, y, p);
-        p.setTextAlign(Paint.Align.LEFT);
+    private static String nz(String v) { return v == null || v.isEmpty() ? "-" : v; }
 
-        float barY = y + 34;
-        RectF track = new RectF(x, barY, x + w, barY + 14);
-        p.setColor(0x22FFFFFF);
-        cv.drawRoundRect(track, 7, 7, p);
-
-        double mn = r.minF, mx = r.maxF, cur = r.currentF;
-        float t = (mx - mn) != 0 ? (float) ((cur - mn) / (mx - mn)) : 0.5f;
-        t = Math.max(0.02f, Math.min(0.98f, t));
-        float cx = x + w * t;
-        p.setColor(accent);
-        cv.drawRoundRect(new RectF(x, barY, cx, barY + 14), 7, 7, p);
-        p.setColor(0xFFFFFFFF);
-        cv.drawCircle(cx, barY + 7, 13, p);
-        p.setColor(accent);
-        cv.drawCircle(cx, barY + 7, 8, p);
+    /** Break a (possibly very long) numeric string into lines that fit maxW; never truncates. */
+    private static java.util.List<String> wrap(Paint p, String text, float maxW) {
+        java.util.List<String> out = new java.util.ArrayList<>();
+        String s = nz(text);
+        while (p.measureText(s) > maxW && s.length() > 1) {
+            int lo = 1, hi = s.length();
+            while (lo < hi) {
+                int mid = (lo + hi + 1) / 2;
+                if (p.measureText(s.substring(0, mid)) <= maxW) lo = mid; else hi = mid - 1;
+            }
+            out.add(s.substring(0, lo));
+            s = s.substring(lo);
+        }
+        out.add(s);
+        return out;
     }
 
-    private static float drawRow(Canvas cv, float x, float y, String label, String value) {
-        Paint lp = new Paint(Paint.ANTI_ALIAS_FLAG);
-        lp.setColor(0xFF8A97AD); lp.setTextSize(30); lp.setTypeface(Typeface.create("sans-serif", Typeface.NORMAL));
-        cv.drawText(label, x, y, lp);
-        Paint vp = new Paint(Paint.ANTI_ALIAS_FLAG);
-        vp.setColor(0xFFF2F6FF); vp.setTextSize(34); vp.setTypeface(Typeface.create("sans-serif", Typeface.BOLD));
-        vp.setTextAlign(Paint.Align.RIGHT);
-        String v = value == null ? "" : value;
-        float maxW = (CARD_W - 76 - 56) - x - 150; // stay clear of the label
-        if (maxW < 120) maxW = 120;
-        if (vp.measureText(v) > maxW) vp.setTextSize(24);
-        while (vp.measureText(v) > maxW && v.length() > 8) v = v.substring(0, v.length() - 4) + "…";
-        cv.drawText(v, CARD_W - 76 - 56, y, vp);
-        return y + 62;
+    /** drawText with top-based coordinates. */
+    private static void drawTop(Canvas cv, Paint p, String t, float x, float top) {
+        Paint.FontMetrics fm = p.getFontMetrics();
+        cv.drawText(t, x, top - fm.ascent, p);
+    }
+
+    private static void drawTopRight(Canvas cv, Paint p, String t, float rightX, float top) {
+        Paint.FontMetrics fm = p.getFontMetrics();
+        p.setTextAlign(Paint.Align.RIGHT);
+        cv.drawText(t, rightX, top - fm.ascent, p);
+        p.setTextAlign(Paint.Align.LEFT);
+    }
+
+    /** One label + 号数 + full multi-line value block; returns the y below the last line. */
+    private static float valueBlock(Canvas cv, float top, String label, String rightLabel,
+                                    java.util.List<String> lines, int color, Paint valP, float lineH,
+                                    Paint labP, Paint numP, float left, float right) {
+        drawTop(cv, labP, label, left, top);
+        drawTopRight(cv, numP, rightLabel, right, top);
+        float y = top + 36f;
+        valP.setColor(color);
+        for (String l : lines) { drawTop(cv, valP, l, left, y); y += lineH; }
+        return y;
     }
 
     public interface ShareCallback { void onResult(boolean ok, String message); }
