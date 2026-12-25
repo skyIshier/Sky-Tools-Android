@@ -76,8 +76,7 @@ class PlayerService : Service() {
     private var consecutiveFails = 0
     private var coverBitmap: android.graphics.Bitmap? = null
 
-    /** "下一首播放"排上的歌（最新在前），随机播放也优先放它们 */
-    private val upNext = java.util.concurrent.CopyOnWriteArrayList<Track>()
+
 
     private lateinit var audioManager: AudioManager
     private var session: MediaSession? = null
@@ -133,7 +132,7 @@ class PlayerService : Service() {
 
     fun playQueue(tracks: List<Track>, index: Int) {
         if (tracks.isEmpty()) return
-        upNext.clear()
+        Bus.upNext.clear()
         Bus.queue = tracks
         Bus.index = index.coerceIn(0, tracks.size - 1)
         loadCurrent()
@@ -141,7 +140,7 @@ class PlayerService : Service() {
 
     /** 插入"下一首播放" */
     fun insertNext(track: Track) {
-        upNext.add(0, track)
+        Bus.upNext.add(0, track)
         Toast.makeText(applicationContext, "已排到下一首：${track.name}", Toast.LENGTH_SHORT).show()
     }
 
@@ -164,8 +163,8 @@ class PlayerService : Service() {
             return
         }
         // "下一首播放"优先
-        if (upNext.isNotEmpty()) {
-            val t = upNext.removeAt(0)
+        if (Bus.upNext.isNotEmpty()) {
+            val t = Bus.upNext.removeAt(0)
             val i = q.indexOfFirst { it.key == t.key }
             if (i >= 0) {
                 Bus.index = i

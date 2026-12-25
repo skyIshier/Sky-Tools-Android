@@ -33,6 +33,35 @@ object Bus {
     /** Activity 把"要播放的队列"先放这里，再启动 Service 消费 */
     @JvmStatic @Volatile var pendingPlay: Pair<List<Track>, Int>? = null
 
+    /** 「下一首播放」手动排入的歌（最新在前），队列页可见可删 */
+    @JvmStatic val upNext = java.util.concurrent.CopyOnWriteArrayList<Track>()
+
+    @JvmStatic fun removeUpNextAt(i: Int): Boolean {
+        return if (i in upNext.indices) { upNext.removeAt(i); changed(); true } else false
+    }
+
+    @JvmStatic fun clearUpNext() {
+        if (upNext.isNotEmpty()) { upNext.clear(); changed() }
+    }
+
+    /** 追加一首到队列末尾 */
+    @JvmStatic fun appendQueue(t: Track) {
+        queue = queue + t
+        changed()
+    }
+
+    /** 删除队列里第 [i] 首（不能删正在播放的）；删除后自动修正 index */
+    @JvmStatic fun removeQueueAt(i: Int): Boolean {
+        val q = queue
+        if (i < 0 || i >= q.size || i == index) return false
+        val nl = ArrayList(q)
+        nl.removeAt(i)
+        queue = nl
+        if (i < index) index--
+        changed()
+        return true
+    }
+
     /** Java 桥：设置待播放队列（等价 pendingPlay = q to i） */
     @JvmStatic fun setPending(q: List<Track>, i: Int) {
         pendingPlay = q to i

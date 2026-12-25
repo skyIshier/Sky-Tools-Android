@@ -75,6 +75,14 @@ object MusicPrefs {
         get() = sp.getInt("lyric_x", Int.MIN_VALUE)
         set(v) = sp.edit().putInt("lyric_x", v).apply()
 
+    @JvmStatic var lyricWinX: Int
+        get() = sp.getInt("lyric_win_x", Int.MIN_VALUE)
+        set(v) = sp.edit().putInt("lyric_win_x", v).apply()
+
+    @JvmStatic var lyricWinY: Int
+        get() = sp.getInt("lyric_win_y", Int.MIN_VALUE)
+        set(v) = sp.edit().putInt("lyric_win_y", v).apply()
+
     @JvmStatic var lyricY: Int
         get() = sp.getInt("lyric_y", Int.MIN_VALUE)
         set(v) = sp.edit().putInt("lyric_y", v).apply()
