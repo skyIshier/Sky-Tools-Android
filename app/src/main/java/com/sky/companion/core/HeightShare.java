@@ -63,6 +63,17 @@ public final class HeightShare {
         return sb.toString();
     }
 
+    /** Compact a numeric string for the share card: cap decimals, strip trailing zeros. */
+    private static String fmt(String v, int decimals) {
+        if (v == null || v.isEmpty()) return "-";
+        try {
+            java.math.BigDecimal bd = new java.math.BigDecimal(v.trim());
+            if (bd.scale() > decimals) bd = bd.setScale(decimals, java.math.RoundingMode.HALF_UP);
+            bd = bd.stripTrailingZeros();
+            return bd.toPlainString();
+        } catch (Throwable t) { return v; }
+    }
+
     private static int blend(int c1, int c2, float ratio) {
         int r = (int) (Color.red(c1) * (1 - ratio) + Color.red(c2) * ratio);
         int g = (int) (Color.green(c1) * (1 - ratio) + Color.green(c2) * ratio);
@@ -138,8 +149,15 @@ public final class HeightShare {
         tp.setColor(0xFF9AA7BD); tp.setTextSize(32);
         cv.drawText("当前身高", pad + 56, 356, tp);
 
-        tp.setColor(accent); tp.setTextSize(210);
-        String cur = r.current == null ? "-" : r.current;
+        // Auto-fit the big number: long decimal strings used to overflow the card.
+        String cur = fmt(r.current, 6);
+        float availW = CARD_W - (pad + 52) - (pad + 56);
+        float size = 210f;
+        tp.setTextSize(size);
+        while (tp.measureText(cur) > availW && size > 88f) { size -= 4f; tp.setTextSize(size); }
+        int dec = 6;
+        while (tp.measureText(cur) > availW && dec > 0) { dec--; cur = fmt(r.current, dec); }
+        while (tp.measureText(cur) > availW && cur.length() > 4) cur = cur.substring(0, cur.length() - 5) + "…";
         cv.drawText(cur, pad + 52, 566, tp);
 
         tp.setColor(0xFFE8EEF9); tp.setTextSize(52);
@@ -152,11 +170,11 @@ public final class HeightShare {
         drawRange(cv, pad + 56, 760, CARD_W - pad * 2 - 112, r, accent);
 
         float y = 930;
-        y = drawRow(cv, pad + 56, y, "最高", r.max + "（号数 " + r.maxNum + "）");
-        y = drawRow(cv, pad + 56, y, "最低", r.min + "（号数 " + r.minNum + "）");
+        y = drawRow(cv, pad + 56, y, "最高", fmt(r.max, 4) + "（号数 " + r.maxNum + "）");
+        y = drawRow(cv, pad + 56, y, "最低", fmt(r.min, 4) + "（号数 " + r.minNum + "）");
         if (!TextUtils.isEmpty(r.roleId)) y = drawRow(cv, pad + 56, y, "角色 ID", r.roleId);
-        y = drawRow(cv, pad + 56, y, "scale", String.valueOf(r.scale));
-        y = drawRow(cv, pad + 56, y, "height", String.valueOf(r.height));
+        y = drawRow(cv, pad + 56, y, "scale", String.format(Locale.US, "%.4f", r.scale));
+        y = drawRow(cv, pad + 56, y, "height", String.format(Locale.US, "%.4f", r.height));
 
         tp.setColor(0xFF7D8AA0); tp.setTextSize(28); tp.setTypeface(Typeface.create("sans-serif", Typeface.NORMAL));
         cv.drawText("测量时间 " + nowText(), pad, CARD_H - 130, tp);
@@ -168,9 +186,9 @@ public final class HeightShare {
     private static void drawRange(Canvas cv, float x, float y, float w, HeightDecoder.Result r, int accent) {
         Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
         p.setColor(0xFF8A97AD); p.setTextSize(30); p.setTypeface(Typeface.create("sans-serif", Typeface.NORMAL));
-        cv.drawText("最低 " + r.min, x, y, p);
+        cv.drawText("最低 " + fmt(r.min, 2), x, y, p);
         p.setTextAlign(Paint.Align.RIGHT);
-        cv.drawText("最高 " + r.max, x + w, y, p);
+        cv.drawText("最高 " + fmt(r.max, 2), x + w, y, p);
         p.setTextAlign(Paint.Align.LEFT);
 
         float barY = y + 34;
@@ -197,7 +215,12 @@ public final class HeightShare {
         Paint vp = new Paint(Paint.ANTI_ALIAS_FLAG);
         vp.setColor(0xFFF2F6FF); vp.setTextSize(34); vp.setTypeface(Typeface.create("sans-serif", Typeface.BOLD));
         vp.setTextAlign(Paint.Align.RIGHT);
-        cv.drawText(value == null ? "" : value, CARD_W - 76 - 56, y, vp);
+        String v = value == null ? "" : value;
+        float maxW = (CARD_W - 76 - 56) - x - 150; // stay clear of the label
+        if (maxW < 120) maxW = 120;
+        if (vp.measureText(v) > maxW) vp.setTextSize(24);
+        while (vp.measureText(v) > maxW && v.length() > 8) v = v.substring(0, v.length() - 4) + "…";
+        cv.drawText(v, CARD_W - 76 - 56, y, vp);
         return y + 62;
     }
 
@@ -214,24 +237,44 @@ public final class HeightShare {
             bmp = card(c, r);
             String name = "skytools_height_" + new SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(new Date()) + ".png";
 
-            // 1) gallery copy (Android 10+ needs no permission)
-            boolean gallerySaved = false;
+            // 1) save to the Downloads/SkyTools folder (user-visible Download directory)
+            boolean saved = false;
             if (Build.VERSION.SDK_INT >= 29) {
                 try {
                     ContentValues v = new ContentValues();
-                    v.put(MediaStore.Images.Media.DISPLAY_NAME, name);
-                    v.put(MediaStore.Images.Media.MIME_TYPE, "image/png");
-                    v.put(MediaStore.Images.Media.RELATIVE_PATH, Environment.DIRECTORY_PICTURES + "/SkyTools");
-                    v.put(MediaStore.Images.Media.IS_PENDING, 1);
-                    Uri uri = c.getContentResolver().insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, v);
+                    v.put(MediaStore.Downloads.DISPLAY_NAME, name);
+                    v.put(MediaStore.Downloads.MIME_TYPE, "image/png");
+                    v.put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS + "/SkyTools");
+                    v.put(MediaStore.Downloads.IS_PENDING, 1);
+                    Uri uri = c.getContentResolver().insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, v);
                     if (uri != null) {
                         try (OutputStream os = c.getContentResolver().openOutputStream(uri)) {
                             if (os != null) bmp.compress(Bitmap.CompressFormat.PNG, 100, os);
                         }
                         ContentValues done = new ContentValues();
-                        done.put(MediaStore.Images.Media.IS_PENDING, 0);
+                        done.put(MediaStore.Downloads.IS_PENDING, 0);
                         c.getContentResolver().update(uri, done, null, null);
-                        gallerySaved = true;
+                        saved = true;
+                    }
+                } catch (Throwable ignored) {}
+            } else {
+                try {
+                    File dir = new File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), "SkyTools");
+                    if (!dir.exists()) dir.mkdirs();
+                    try (FileOutputStream fos = new FileOutputStream(new File(dir, name))) {
+                        bmp.compress(Bitmap.CompressFormat.PNG, 100, fos);
+                        saved = true;
+                    }
+                } catch (Throwable ignored) {}
+            }
+            if (!saved) {
+                try {
+                    File dir = new File(c.getExternalFilesDir(Environment.DIRECTORY_PICTURES), "SkyTools");
+                    if (dir != null) {
+                        if (!dir.exists()) dir.mkdirs();
+                        try (FileOutputStream fos = new FileOutputStream(new File(dir, name))) {
+                            bmp.compress(Bitmap.CompressFormat.PNG, 100, fos);
+                        }
                     }
                 } catch (Throwable ignored) {}
             }
@@ -254,7 +297,7 @@ public final class HeightShare {
             Intent chooser = Intent.createChooser(send, "分享身高测量结果");
             chooser.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_GRANT_READ_URI_PERMISSION);
             c.startActivity(chooser);
-            if (cb != null) cb.onResult(true, gallerySaved ? "截图已保存到图库 Pictures/SkyTools" : "分享图已生成（应用缓存）");
+            if (cb != null) cb.onResult(true, saved ? "截图已保存到 Download/SkyTools" : "截图已保存到应用目录");
         } catch (Throwable t) {
             if (cb != null) cb.onResult(false, "分享失败：" + t.getClass().getSimpleName());
         }
