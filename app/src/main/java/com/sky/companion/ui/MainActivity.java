@@ -62,6 +62,7 @@ public class MainActivity extends Activity {
     private boolean heightScanning = false;
     private String heightStatus = "识别屏幕二维码，或手动粘贴二维码内容。";
     private HeightDecoder.Result heightResult;
+    private MusicTab musicTab;
     private LinearLayout rootView;
     private String wingsStatusText = "";
     private String[] wingsHealthStatus = null;
@@ -93,6 +94,8 @@ public class MainActivity extends Activity {
         super.onCreate(savedInstanceState);
         settings = Prefs.settings(this);
         buildRoot();
+        String openTab = getIntent() == null ? null : getIntent().getStringExtra("open_tab");
+        if (openTab != null && !openTab.isEmpty()) selectTab(openTab);
         if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission("android.permission.POST_NOTIFICATIONS") != PackageManager.PERMISSION_GRANTED) {
             requestPermissions(new String[]{"android.permission.POST_NOTIFICATIONS"}, 11);
         }
@@ -154,6 +157,7 @@ public class MainActivity extends Activity {
 
     @Override protected void onDestroy() {
         super.onDestroy();
+        if (musicTab != null) { musicTab.destroy(); musicTab = null; }
         try { rikka.shizuku.Shizuku.removeRequestPermissionResultListener(shizukuPermListener); } catch (Throwable ignored) {}
         if (refreshReceiver != null) try { unregisterReceiver(refreshReceiver); } catch (Exception ignored) {}
     }
@@ -234,6 +238,7 @@ public class MainActivity extends Activity {
                 {"home", "首页", "ic_spark"}, {"calendar", "日历", "ic_calendar"},
                 {"notes", "备忘", "ic_note"}, {"tasks", "任务", "ic_tasks"},
                 {"wings", "光翼", "ic_wings"}, {"height", "身高", "ic_height"},
+                {"music", "音乐", "ic_music"},
                 {"settings", "设置", "ic_settings"}
         };
         for (String[] t : tabs) {
@@ -267,13 +272,14 @@ public class MainActivity extends Activity {
             case "ic_tasks": return R.drawable.ic_tasks;
             case "ic_wings": return R.drawable.ic_wings;
             case "ic_height": return R.drawable.ic_height;
+            case "ic_music": return R.drawable.ic_music;
             case "ic_settings": return R.drawable.ic_settings;
             default: return R.drawable.ic_spark;
         }
     }
 
     private void updateNav() {
-        String[] keys = {"home", "calendar", "notes", "tasks", "wings", "height", "settings"};
+        String[] keys = {"home", "calendar", "notes", "tasks", "wings", "height", "music", "settings"};
         for (int i = 0; i < navItems.size(); i++) {
             boolean active = keys[i].equals(currentTab);
             LinearLayout item = navItems.get(i);
@@ -321,6 +327,7 @@ public class MainActivity extends Activity {
             case "tasks": v = buildTasks(); break;
             case "wings": v = buildWings(); break;
             case "height": v = buildHeight(); break;
+            case "music": v = buildMusic(); break;
             case "settings": v = buildSettings(); break;
             default: v = buildHome();
         }
@@ -1089,6 +1096,12 @@ public class MainActivity extends Activity {
             col.addView(Ui.vspace(this, 10));
         }
         return col;
+    }
+
+    private View buildMusic() {
+        if (musicTab != null) musicTab.destroy();
+        musicTab = new MusicTab(this);
+        return musicTab.build();
     }
 
     private LinearLayout resultCard() {

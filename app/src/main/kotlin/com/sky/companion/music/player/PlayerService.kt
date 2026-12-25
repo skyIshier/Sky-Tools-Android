@@ -1,0 +1,567 @@
+package com.sky.companion.music.player
+
+import android.app.Notification
+import android.app.PendingIntent
+import android.app.Service
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.media.AudioAttributes
+import android.media.AudioFocusRequest
+import android.media.AudioManager
+import android.media.MediaMetadata
+import android.media.MediaPlayer
+import android.media.session.MediaSession
+import android.media.session.PlaybackState
+import android.os.Build
+import android.os.Handler
+import android.os.IBinder
+import android.os.Looper
+import android.os.PowerManager
+import android.widget.Toast
+import com.sky.companion.music.MusicCore
+import com.sky.companion.music.Bus
+import com.sky.companion.music.MusicPrefs
+import com.sky.companion.R
+import com.sky.companion.music.music.Playlist
+import com.sky.companion.music.music.Sources
+import com.sky.companion.music.music.SourceException
+import com.sky.companion.music.music.Track
+import com.sky.companion.music.net.Http
+import com.sky.companion.music.ui.Covers
+import java.util.Random
+import java.util.concurrent.Executors
+
+/**
+ * 播放服务：MediaPlayer 流式播放 + 前台通知 + MediaSession + 音频焦点，
+ * 并持有两个悬浮窗（迷你播放器 / 歌词）。多音源分发见 [Sources]。
+ */
+class PlayerService : Service() {
+
+    companion object {
+        const val ACTION_PLAY_QUEUE = "com.sky.companion.music.PLAY_QUEUE"
+        const val ACTION_PLAY_NEXT = "com.sky.companion.music.PLAY_NEXT"   // 下一首播放
+        const val ACTION_TOGGLE = "com.sky.companion.music.TOGGLE"
+        const val ACTION_NEXT = "com.sky.companion.music.NEXT"
+        const val ACTION_PREV = "com.sky.companion.music.PREV"
+        const val ACTION_STOP = "com.sky.companion.music.STOP"
+        const val ACTION_TOGGLE_LYRICS = "com.sky.companion.music.TOGGLE_LYRICS"
+        const val ACTION_TOGGLE_PANEL = "com.sky.companion.music.TOGGLE_PANEL"
+        const val ACTION_TOGGLE_MINI = "com.sky.companion.music.TOGGLE_MINI"
+
+        const val NOTIF_ID = 1
+
+        @JvmStatic @Volatile var instance: PlayerService? = null
+            private set
+
+        @JvmStatic
+        fun start(context: Context, action: String) {
+            try {
+                context.startService(Intent(context, PlayerService::class.java).setAction(action))
+            } catch (_: Exception) { }
+        }
+    }
+
+    private val handler = Handler(Looper.getMainLooper())
+    private val io = Executors.newSingleThreadExecutor()
+    private val random = Random()
+    private val player = MediaPlayer()
+    private var prepared = false
+    private var autoplay = true
+    private var loadGen = 0
+    private var consecutiveFails = 0
+    private var coverBitmap: android.graphics.Bitmap? = null
+
+    /** "下一首播放"排上的歌（最新在前），随机播放也优先放它们 */
+    private val upNext = java.util.concurrent.CopyOnWriteArrayList<Track>()
+
+    private lateinit var audioManager: AudioManager
+    private var session: MediaSession? = null
+    private var focusRequest: AudioFocusRequest? = null
+    private var focused = false
+    private var resumeOnFocusGain = false
+    private var ducked = false
+
+    // ---------------------------------------------------------------- 生命周期
+
+    override fun onBind(intent: Intent?): IBinder? = null
+
+    override fun onCreate() {
+        super.onCreate()
+        instance = this
+        audioManager = getSystemService(AudioManager::class.java)
+        setupPlayer()
+        setupSession()
+        registerReceiver(noisyReceiver, IntentFilter(AudioManager.ACTION_AUDIO_BECOMING_NOISY))
+        startForeground(NOTIF_ID, buildNotification())
+        tickerStart()
+    }
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        when (intent?.action) {
+            ACTION_PLAY_QUEUE -> Bus.pendingPlay?.let { (q, i) ->
+                Bus.pendingPlay = null
+                playQueue(q, i)
+            }
+            ACTION_PLAY_NEXT -> { /* 由 pendingNext 消费 */ }
+            ACTION_TOGGLE -> playPause()
+            ACTION_NEXT -> next(auto = false)
+            ACTION_PREV -> prev()
+            ACTION_STOP -> stopAll()
+        }
+        return START_STICKY
+    }
+
+    override fun onDestroy() {
+        instance = null
+        try { unregisterReceiver(noisyReceiver) } catch (_: Exception) { }
+        tickerStop()
+        runCatching { player.release() }
+        session?.release()
+        abandonFocus()
+        io.shutdownNow()
+        super.onDestroy()
+    }
+
+    // ---------------------------------------------------------------- 队列控制
+
+    fun playQueue(tracks: List<Track>, index: Int) {
+        if (tracks.isEmpty()) return
+        upNext.clear()
+        Bus.queue = tracks
+        Bus.index = index.coerceIn(0, tracks.size - 1)
+        loadCurrent()
+    }
+
+    /** 插入"下一首播放" */
+    fun insertNext(track: Track) {
+        upNext.add(0, track)
+        Toast.makeText(applicationContext, "已排到下一首：${track.name}", Toast.LENGTH_SHORT).show()
+    }
+
+    fun playPause() {
+        when (Bus.state) {
+            Bus.State.PLAYING -> pauseInternal()
+            Bus.State.PAUSED, Bus.State.ERROR -> {
+                if (prepared) startInternal() else loadCurrent()
+            }
+            else -> if (!prepared) loadCurrent() else startInternal()
+        }
+    }
+
+    fun next(auto: Boolean) {
+        val q = Bus.queue
+        if (q.isEmpty()) return
+        if (auto && Bus.repeatMode == 1) {
+            seekTo(0)
+            if (Bus.state != Bus.State.PLAYING) startInternal()
+            return
+        }
+        // "下一首播放"优先
+        if (upNext.isNotEmpty()) {
+            val t = upNext.removeAt(0)
+            val i = q.indexOfFirst { it.key == t.key }
+            if (i >= 0) {
+                Bus.index = i
+            } else {
+                Bus.queue = q + t
+                Bus.index = q.size
+            }
+            loadCurrent()
+            return
+        }
+        var i = when {
+            Bus.shuffle && q.size > 1 -> {
+                var r = random.nextInt(q.size)
+                if (r == Bus.index) r = (r + 1) % q.size
+                r
+            }
+            else -> Bus.index + 1
+        }
+        if (i >= q.size) {
+            if (auto && Bus.repeatMode == 2) {
+                Bus.state = Bus.State.STOPPED
+                Bus.setPosition(0)
+                Bus.changed()
+                buildNotification()
+                return
+            }
+            i = 0
+        }
+        Bus.index = i
+        loadCurrent()
+    }
+
+    fun prev() {
+        val q = Bus.queue
+        if (q.isEmpty()) return
+        if (Bus.state == Bus.State.PLAYING && Bus.livePosition() > 3000) {
+            seekTo(0)
+            return
+        }
+        Bus.index = if (Bus.index - 1 < 0) q.size - 1 else Bus.index - 1
+        loadCurrent()
+    }
+
+    /** 跳到队列里第 [i] 首 */
+    fun jumpTo(i: Int) {
+        if (i < 0 || i >= Bus.queue.size) return
+        Bus.index = i
+        loadCurrent()
+    }
+
+    fun cycleRepeat() {
+        Bus.repeatMode = (Bus.repeatMode + 1) % 3
+        Bus.changed()
+    }
+
+    fun toggleShuffle() {
+        Bus.shuffle = !Bus.shuffle
+        Bus.changed()
+    }
+
+    fun seekTo(ms: Long) {
+        if (prepared) {
+            try { player.seekTo(ms.toInt()) } catch (_: Exception) { }
+        }
+        Bus.setPosition(ms)
+        Bus.changed()
+        updateSessionPlaybackState()
+    }
+
+    fun stopAll() {
+        try { player.stop() } catch (_: Exception) { }
+        player.reset()
+        prepared = false
+        Bus.state = Bus.State.STOPPED
+        Bus.setPosition(0)
+        Bus.changed()
+        stopForeground(true)
+        stopSelf()
+    }
+
+    // ---------------------------------------------------------------- 加载与播放
+
+    private fun loadCurrent() {
+        val track = Bus.current ?: return
+        val gen = ++loadGen
+        autoplay = true
+        prepared = false
+        coverBitmap = null
+        try { player.reset() } catch (_: Exception) { }
+        Bus.state = Bus.State.LOADING
+        Bus.trial = false
+        Bus.playingQuality = ""
+        Bus.lyrics = null
+        Bus.message = ""
+        Bus.durationMs = track.durationMs
+        Bus.setPosition(0)
+        Bus.changed()
+        buildNotification()
+        updateSessionMetadata()
+
+        io.execute {
+            // 歌词（失败不影响播放）
+            val lyric = try { Sources.api(track.source).lyrics(track) } catch (_: Exception) { null }
+            handler.post {
+                if (Bus.current?.key == track.key && gen == loadGen) {
+                    Bus.lyrics = lyric
+                    Bus.changed()
+                }
+            }
+            // 播放地址（多源分发）
+            val su = try { Sources.api(track.source).songUrl(track, MusicPrefs.quality) } catch (e: SourceException) {
+                handler.post { if (gen == loadGen) failLoad(e.message ?: "拿不到播放地址") }
+                return@execute
+            } catch (_: Exception) {
+                handler.post { if (gen == loadGen) failLoad("拿不到播放地址，稍后再试") }
+                return@execute
+            }
+            handler.post {
+                if (gen != loadGen) return@post
+                val resolved = try { Http.resolveRedirects(su.url) } catch (_: Exception) { su.url }
+                startPlayback(resolved, su.trial, su.format)
+            }
+        }
+    }
+
+    private fun startPlayback(url: String, trial: Boolean, format: String) {
+        Bus.trial = trial
+        Bus.playingQuality = format
+        try {
+            player.setDataSource(url)
+            player.prepareAsync()
+        } catch (e: Exception) {
+            failLoad("播放地址无效，已跳过")
+        }
+    }
+
+    private fun setupPlayer() {
+        player.setAudioAttributes(
+            AudioAttributes.Builder()
+                .setUsage(AudioAttributes.USAGE_MEDIA)
+                .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
+                .build(),
+        )
+        player.setWakeMode(this, PowerManager.PARTIAL_WAKE_LOCK)
+        player.setOnPreparedListener {
+            prepared = true
+            consecutiveFails = 0
+            Bus.durationMs = runCatching { player.duration.toLong() }.getOrDefault(0L)
+                .takeIf { it > 0 } ?: Bus.durationMs
+            if (autoplay) startInternal() else { Bus.state = Bus.State.PAUSED; Bus.changed() }
+        }
+        player.setOnErrorListener { _, what, extra ->
+            failLoad("播放出错（$what/$extra），已自动跳过")
+            true
+        }
+        player.setOnCompletionListener {
+            if (prepared) next(auto = true)
+        }
+        player.setOnInfoListener { _, what, _ ->
+            if (what == MediaPlayer.MEDIA_INFO_BUFFERING_START) {
+                if (Bus.state == Bus.State.PLAYING) { Bus.state = Bus.State.LOADING; Bus.changed() }
+            } else if (what == MediaPlayer.MEDIA_INFO_BUFFERING_END) {
+                if (Bus.state == Bus.State.LOADING) { Bus.state = Bus.State.PLAYING; Bus.changed() }
+            }
+            false
+        }
+    }
+
+    private fun startInternal() {
+        if (!prepared) return
+        if (!requestFocus()) {
+            Bus.message = "未能获得音频焦点"
+            Bus.changed()
+            return
+        }
+        try { player.start() } catch (_: Exception) { return }
+        Bus.state = Bus.State.PLAYING
+        Bus.setPosition(runCatching { player.currentPosition.toLong() }.getOrDefault(0L))
+        Bus.changed()
+        updateSessionPlaybackState()
+        buildNotification()
+    }
+
+    private fun pauseInternal() {
+        if (!prepared) return
+        try { player.pause() } catch (_: Exception) { }
+        Bus.state = Bus.State.PAUSED
+        Bus.setPosition(runCatching { player.currentPosition.toLong() }.getOrDefault(Bus.positionMs))
+        Bus.changed()
+        updateSessionPlaybackState()
+        buildNotification()
+    }
+
+    private fun failLoad(msg: String) {
+        Bus.message = msg
+        consecutiveFails++
+        val q = Bus.queue
+        if (consecutiveFails >= 5 || q.size <= 1) {
+            Bus.state = Bus.State.ERROR
+            Bus.changed()
+            buildNotification()
+        } else {
+            Toast.makeText(applicationContext, msg, Toast.LENGTH_SHORT).show()
+            next(auto = true)
+        }
+    }
+
+    // ---------------------------------------------------------------- 进度 ticker
+
+    private val ticker = object : Runnable {
+        override fun run() {
+            if (prepared && Bus.state == Bus.State.PLAYING) {
+                Bus.setPosition(runCatching { player.currentPosition.toLong() }.getOrDefault(0L))
+                Bus.changed()
+            }
+            handler.postDelayed(this, 100)
+        }
+    }
+
+    private fun tickerStart() { handler.post(ticker) }
+    private fun tickerStop() { handler.removeCallbacksAndMessages(null) }
+
+    // ---------------------------------------------------------------- MediaSession
+
+    private fun setupSession() {
+        session = MediaSession(this, "MskyMusic").apply {
+            setCallback(object : MediaSession.Callback() {
+                override fun onPlay() { playPause() }
+                override fun onPause() { playPause() }
+                override fun onSkipToNext() { next(auto = false) }
+                override fun onSkipToPrevious() { prev() }
+                override fun onSeekTo(pos: Long) { seekTo(pos) }
+                override fun onStop() { stopAll() }
+            })
+            isActive = true
+        }
+    }
+
+    private fun updateSessionMetadata() {
+        val t = Bus.current
+        session?.setMetadata(
+            MediaMetadata.Builder()
+                .putString(MediaMetadata.METADATA_KEY_TITLE, t?.name ?: "Msky 音乐")
+                .putString(MediaMetadata.METADATA_KEY_ARTIST, t?.artistText ?: "")
+                .putLong(MediaMetadata.METADATA_KEY_DURATION, Bus.durationMs)
+                .putBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART, coverBitmap)
+                .build(),
+        )
+        updateSessionPlaybackState()
+    }
+
+    private fun updateSessionPlaybackState() {
+        val s = session ?: return
+        val playing = Bus.state == Bus.State.PLAYING
+        s.setPlaybackState(
+            PlaybackState.Builder()
+                .setActions(
+                    PlaybackState.ACTION_PLAY or PlaybackState.ACTION_PAUSE or
+                        PlaybackState.ACTION_PLAY_PAUSE or PlaybackState.ACTION_SKIP_TO_NEXT or
+                        PlaybackState.ACTION_SKIP_TO_PREVIOUS or PlaybackState.ACTION_SEEK_TO or
+                        PlaybackState.ACTION_STOP,
+                )
+                .setState(
+                    when (Bus.state) {
+                        Bus.State.PLAYING -> PlaybackState.STATE_PLAYING
+                        Bus.State.PAUSED -> PlaybackState.STATE_PAUSED
+                        Bus.State.LOADING -> PlaybackState.STATE_BUFFERING
+                        Bus.State.ERROR -> PlaybackState.STATE_ERROR
+                        else -> PlaybackState.STATE_STOPPED
+                    },
+                    Bus.livePosition(),
+                    if (playing) 1f else 0f,
+                )
+                .build(),
+        )
+    }
+
+    // ---------------------------------------------------------------- 通知
+
+    private fun pi(action: String): PendingIntent =
+        PendingIntent.getService(
+            this, action.hashCode(), Intent(this, PlayerService::class.java).setAction(action),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+
+    private fun buildNotification(): Notification {
+        val t = Bus.current
+        if (t != null && coverBitmap == null) {
+            Covers.load(t.coverUrl) { bmp ->
+                if (bmp != null && Bus.current?.key == t.key) {
+                    coverBitmap = bmp
+                    buildNotification()
+                    updateSessionMetadata()
+                }
+            }
+        }
+        val playing = Bus.state == Bus.State.PLAYING
+        val n = Notification.Builder(this, MusicCore.CHANNEL_PLAYER)
+            .setSmallIcon(R.drawable.ic_play)
+            .setContentTitle(t?.name ?: "Msky 音乐")
+            .setContentText(t?.artistText?.ifEmpty { "未在播放" } ?: "未在播放")
+            .setContentIntent(
+                PendingIntent.getActivity(
+                    this, 0, Intent(this, com.sky.companion.ui.MainActivity::class.java)
+                        .setFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+                        .putExtra("open_tab", "music"),
+                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+                ),
+            )
+            .setLargeIcon(coverBitmap)
+            .setOngoing(playing || Bus.state == Bus.State.LOADING)
+            .setOnlyAlertOnce(true)
+            .setVisibility(Notification.VISIBILITY_PUBLIC)
+            .addAction(Notification.Action.Builder(
+                android.graphics.drawable.Icon.createWithResource(this, R.drawable.ic_prev), "上一首", pi(ACTION_PREV)).build())
+            .addAction(Notification.Action.Builder(
+                android.graphics.drawable.Icon.createWithResource(this, if (playing) R.drawable.ic_pause else R.drawable.ic_play),
+                if (playing) "暂停" else "播放", pi(ACTION_TOGGLE)).build())
+            .addAction(Notification.Action.Builder(
+                android.graphics.drawable.Icon.createWithResource(this, R.drawable.ic_next), "下一首", pi(ACTION_NEXT)).build())
+            .addAction(Notification.Action.Builder(
+                android.graphics.drawable.Icon.createWithResource(this, R.drawable.ic_close), "关闭", pi(ACTION_STOP)).build())
+            .setStyle(
+                Notification.MediaStyle()
+                    .setMediaSession(session?.sessionToken)
+                    .setShowActionsInCompactView(0, 1, 2),
+            )
+            .build()
+        if (Build.VERSION.SDK_INT >= 29) {
+            startForeground(NOTIF_ID, n, android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK)
+        } else {
+            startForeground(NOTIF_ID, n)
+        }
+        return n
+    }
+
+    // ---------------------------------------------------------------- 悬浮窗（SkyTools 集成）
+
+    /** 打开 SkyTools 悬浮窗的音乐页 */
+    fun togglePanelOverlay(): Boolean {
+        try {
+            val ctx = applicationContext
+            if (android.provider.Settings.canDrawOverlays(ctx)) {
+                val i = android.content.Intent(ctx, com.sky.companion.ui.OverlayService::class.java)
+                i.putExtra("open_tab", "music")
+                if (android.os.Build.VERSION.SDK_INT >= 26) ctx.startForegroundService(i) else ctx.startService(i)
+                return true
+            }
+        } catch (_: Exception) { }
+        return false
+    }
+
+    // ---------------------------------------------------------------- 音频焦点 / 拔耳机
+
+    private val noisyReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            if (Bus.state == Bus.State.PLAYING) pauseInternal()
+        }
+    }
+
+    private val focusListener = AudioManager.OnAudioFocusChangeListener { loss ->
+        when (loss) {
+            AudioManager.AUDIOFOCUS_LOSS -> {
+                resumeOnFocusGain = false
+                if (Bus.state == Bus.State.PLAYING) pauseInternal()
+                abandonFocus()
+            }
+            AudioManager.AUDIOFOCUS_LOSS_TRANSIENT -> {
+                resumeOnFocusGain = Bus.state == Bus.State.PLAYING
+                if (Bus.state == Bus.State.PLAYING) pauseInternal()
+            }
+            AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK -> {
+                ducked = true
+                runCatching { player.setVolume(0.2f, 0.2f) }
+            }
+            AudioManager.AUDIOFOCUS_GAIN -> {
+                if (ducked) { ducked = false; runCatching { player.setVolume(1f, 1f) } }
+                if (resumeOnFocusGain) { resumeOnFocusGain = false; if (Bus.state == Bus.State.PAUSED) startInternal() }
+            }
+        }
+    }
+
+    private fun requestFocus(): Boolean {
+        if (focused) return true
+        val req = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
+            .setAudioAttributes(
+                AudioAttributes.Builder()
+                    .setUsage(AudioAttributes.USAGE_MEDIA)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC).build(),
+            )
+            .setOnAudioFocusChangeListener(focusListener, handler)
+            .build()
+        focused = audioManager.requestAudioFocus(req) == AudioManager.AUDIOFOCUS_REQUEST_GRANTED
+        if (focused) focusRequest = req
+        return focused
+    }
+
+    private fun abandonFocus() {
+        focusRequest?.let { runCatching { audioManager.abandonAudioFocusRequest(it) } }
+        focusRequest = null
+        focused = false
+        ducked = false
+    }
+}

@@ -6,6 +6,7 @@ package com.sky.companion.ui;
 
 import com.sky.companion.core.Prefs;
 import com.sky.companion.core.SkyData;
+import com.sky.companion.music.player.PlayerService;
 import com.sky.companion.core.DailyTrigger;
 import com.sky.companion.core.WingsClient;
 import com.sky.companion.core.QrUtil;
@@ -95,6 +96,8 @@ public class OverlayService extends Service {
     private boolean panelFocusable = false;
     private long eventsNextBoundary = Long.MAX_VALUE;
     private String lastTaskDay = "";
+    private TextView musicTitle, musicArtist, musicState;
+    private ImageView musicPlayIcon;
     private String eventsDayKey = "";
     private String wingsStatusText = "";
     private boolean wingsLoading = false;
@@ -772,6 +775,7 @@ public class OverlayService extends Service {
                 {"notes", "备忘", "ic_note"},
                 {"wings", "光翼", "ic_wings"},
                 {"height", "身高", "ic_height"},
+                {"music", "音乐", "ic_music"},
                 {"settings", "设置", "ic_settings"}
         };
     }
@@ -782,6 +786,7 @@ public class OverlayService extends Service {
             case "ic_note": return R.drawable.ic_note;
             case "ic_wings": return R.drawable.ic_wings;
             case "ic_height": return R.drawable.ic_height;
+            case "ic_music": return R.drawable.ic_music;
             case "ic_settings": return R.drawable.ic_settings;
             default: return R.drawable.ic_spark;
         }
@@ -956,6 +961,7 @@ public class OverlayService extends Service {
             case "notes": v = buildNotesTab(); break;
             case "wings": v = buildWingsTab(); break;
             case "height": v = buildHeightTab(); break;
+            case "music": v = buildMusicTab(); break;
             case "settings": v = buildSettingsTab(); break;
             default: v = buildHomeTab();
         }
@@ -1007,6 +1013,7 @@ public class OverlayService extends Service {
         }
         if (fallCountdownView != null) fallCountdownView.setText(SkyData.fallCountdownText(now));
         if (miniFallView != null) miniFallView.setText(SkyData.fallCountdownText(now));
+        if (expanded && "music".equals(tab)) updateMusicLive();
         for (int i = 0; i < liveCountdowns.size(); i++) {
             TextView tv = liveCountdowns.get(i);
             if (tv == null) continue;
@@ -1749,6 +1756,114 @@ public class OverlayService extends Service {
     }
 
     // ================================================================ TAB HEIGHT
+    private View buildMusicTab() {
+        LinearLayout col = Ui.col(this);
+        col.addView(Ui.tv(this, "音乐", 16, Ui.ink(this), Typeface.BOLD));
+        col.addView(Ui.tv(this, "迷你播放 · 搜索去主界面音乐页", 10, Ui.ink2(this)));
+        col.addView(Ui.vspace(this, 8));
+        LinearLayout card = Ui.card(this, 14);
+        musicTitle = Ui.tv(this, "未在播放", 15, Ui.ink(this), Typeface.BOLD);
+        musicTitle.setSingleLine(true);
+        card.addView(musicTitle);
+        musicArtist = Ui.tv(this, "—", 11, Ui.ink2(this));
+        musicArtist.setSingleLine(true);
+        card.addView(musicArtist);
+        card.addView(Ui.vspace(this, 6));
+        musicState = Ui.tv(this, "", 10, Ui.ink2(this));
+        card.addView(musicState);
+        card.addView(Ui.vspace(this, 8));
+        LinearLayout cr = Ui.row(this);
+        cr.setGravity(Gravity.CENTER);
+        LinearLayout prev = miniBtn(R.drawable.ic_prev, v -> PlayerService.start(this, PlayerService.ACTION_PREV));
+        cr.addView(prev);
+        cr.addView(Ui.hspace(this, 12));
+        LinearLayout play = new LinearLayout(this);
+        play.setGravity(Gravity.CENTER);
+        int pd = Ui.dp(this, 48);
+        play.setBackground(Ui.pressable(this, Ui.round(this, Ui.blue(this), pd / 2), pd / 2));
+        play.setOnTouchListener(Ui.pressTouch());
+        musicPlayIcon = Icon.view(this, R.drawable.ic_play, 20, Color.WHITE);
+        play.addView(musicPlayIcon, new LinearLayout.LayoutParams(pd, pd));
+        play.setOnClickListener(v -> {
+            v.performHapticFeedback(android.view.HapticFeedbackConstants.VIRTUAL_KEY);
+            PlayerService.start(this, PlayerService.ACTION_TOGGLE);
+        });
+        cr.addView(play);
+        cr.addView(Ui.hspace(this, 12));
+        LinearLayout next = miniBtn(R.drawable.ic_next, v -> PlayerService.start(this, PlayerService.ACTION_NEXT));
+        cr.addView(next);
+        card.addView(cr);
+        col.addView(card);
+        col.addView(Ui.vspace(this, 8));
+        LinearLayout acts = Ui.row(this);
+        acts.addView(Ui.iconBtn(this, R.drawable.ic_music, "打开音乐页", true, v -> {
+            try {
+                Intent i = new Intent(this, MainActivity.class)
+                        .setFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        .putExtra("open_tab", "music");
+                startActivity(i);
+                collapse();
+            } catch (Exception ignored) { }
+        }), new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1));
+        acts.addView(Ui.hspace(this, 6));
+        String[] qNames = {"音质·标准", "音质·高清", "音质·无损"};
+        String[] qKeys = {"standard", "exhigh", "lossless"};
+        int cur = 0;
+        for (int i = 0; i < qKeys.length; i++) if (qKeys[i].equals(com.sky.companion.music.MusicPrefs.getQuality())) cur = i;
+        final int start = cur;
+        LinearLayout qBtn = Ui.iconBtn(this, R.drawable.ic_quality, qNames[start], false, v -> {
+            int now = 0;
+            for (int i = 0; i < qKeys.length; i++) if (qKeys[i].equals(com.sky.companion.music.MusicPrefs.getQuality())) now = i;
+            int nx = (now + 1) % qKeys.length;
+            com.sky.companion.music.MusicPrefs.setQuality(qKeys[nx]);
+            ((LinearLayout) v).removeAllViews();
+            ((LinearLayout) v).addView(Icon.view(this, R.drawable.ic_quality, 13, Color.WHITE));
+            ((LinearLayout) v).addView(Ui.hspace(this, 4));
+            ((LinearLayout) v).addView(Ui.tv(this, qNames[nx], 11, Color.WHITE, Typeface.BOLD));
+            toast("音质：" + qNames[nx].substring(3) + "（下一首生效）");
+        });
+        acts.addView(qBtn, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1));
+        col.addView(acts);
+        updateMusicLive();
+        return col;
+    }
+
+    private LinearLayout miniBtn(int iconRes, View.OnClickListener l) {
+        LinearLayout b = new LinearLayout(this);
+        b.setGravity(Gravity.CENTER);
+        int d = Ui.dp(this, 40);
+        b.setBackground(Ui.pressable(this, Ui.round(this, Ui.surface2(this), d / 2), d / 2));
+        b.setOnTouchListener(Ui.pressTouch());
+        b.addView(Icon.view(this, iconRes, 16, Ui.ink(this)), new LinearLayout.LayoutParams(d, d));
+        b.setOnClickListener(l);
+        return b;
+    }
+
+    private void updateMusicLive() {
+        if (musicTitle == null) return;
+        com.sky.companion.music.music.Track t = com.sky.companion.music.Bus.getCurrent();
+        if (t == null) {
+            musicTitle.setText("未在播放");
+            musicArtist.setText("到主界面音乐页搜索播放");
+            musicState.setText("");
+            if (musicPlayIcon != null) musicPlayIcon.setImageResource(R.drawable.ic_play);
+            return;
+        }
+        musicTitle.setText(t.getName());
+        musicArtist.setText(t.getArtistText());
+        com.sky.companion.music.Bus.State st = com.sky.companion.music.Bus.getState();
+        String s;
+        if (st == com.sky.companion.music.Bus.State.PLAYING) s = "正在播放";
+        else if (st == com.sky.companion.music.Bus.State.LOADING) s = "缓冲中…";
+        else if (st == com.sky.companion.music.Bus.State.PAUSED) s = "已暂停";
+        else if (st == com.sky.companion.music.Bus.State.ERROR) s = "出错了";
+        else s = "";
+        String q = com.sky.companion.music.Bus.getPlayingQuality();
+        musicState.setText(s + (q == null || q.isEmpty() ? "" : " · " + q.toUpperCase()));
+        if (musicPlayIcon != null)
+            musicPlayIcon.setImageResource(st == com.sky.companion.music.Bus.State.PLAYING ? R.drawable.ic_pause : R.drawable.ic_play);
+    }
+
     private View buildHeightTab() {
         LinearLayout col = Ui.col(this);
         col.addView(Ui.tv(this, "测身高", 16, Ui.ink(this), Typeface.BOLD));

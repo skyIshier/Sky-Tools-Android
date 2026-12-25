@@ -1,0 +1,73 @@
+package com.sky.companion.music
+
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.content.Context
+
+/** 音乐模块运行时：由 SkyApp 在进程启动时初始化 */
+object MusicCore {
+    const val CHANNEL_PLAYER = "player"
+
+    @Volatile lateinit var app: Context
+        private set
+
+    fun init(ctx: Context) {
+        app = ctx.applicationContext
+        try {
+            val nm = app.getSystemService(NotificationManager::class.java)
+            val ch = NotificationChannel(CHANNEL_PLAYER, "正在播放", NotificationManager.IMPORTANCE_LOW)
+            ch.description = "音乐播放控制"
+            ch.setShowBadge(false)
+            nm.createNotificationChannel(ch)
+        } catch (_: Exception) { }
+    }
+}
+
+/** 轻量配置存取（沿用 msky 文件，避免与 SkyTools 主配置混用） */
+object MusicPrefs {
+    private val sp get() = MusicCore.app.getSharedPreferences("msky", Context.MODE_PRIVATE)
+
+    @JvmStatic var quality: String
+        get() = sp.getString("quality", "exhigh") ?: "exhigh"
+        set(v) = sp.edit().putString("quality", v).apply()
+
+    @JvmStatic var selectedSource: String
+        get() = sp.getString("source", "netease") ?: "netease"
+        set(v) = sp.edit().putString("source", v).apply()
+
+    @JvmStatic var lyricBarOn: Boolean
+        get() = sp.getBoolean("lyric_bar_on", false)
+        set(v) = sp.edit().putBoolean("lyric_bar_on", v).apply()
+
+    @JvmStatic var lyricBarX: Int
+        get() = sp.getInt("lyric_bar_x", Int.MIN_VALUE)
+        set(v) = sp.edit().putInt("lyric_bar_x", v).apply()
+
+    @JvmStatic var lyricBarY: Int
+        get() = sp.getInt("lyric_bar_y", Int.MIN_VALUE)
+        set(v) = sp.edit().putInt("lyric_bar_y", v).apply()
+
+    @JvmStatic var lyricBarSize: Int
+        get() = sp.getInt("lyric_bar_size", 13)
+        set(v) = sp.edit().putInt("lyric_bar_size", v).apply()
+
+    @JvmStatic fun addSearchHistory(q: String) {
+        val list = searchHistory.toMutableList()
+        list.remove(q)
+        list.add(0, q)
+        while (list.size > 10) list.removeAt(list.size - 1)
+        sp.edit().putString("search_history", list.joinToString("\u0001")).apply()
+    }
+
+    @JvmStatic val searchHistory: List<String>
+        get() = (sp.getString("search_history", "") ?: "")
+            .split('\u0001').filter { it.isNotBlank() }
+
+    @JvmStatic var nickname: String
+        get() = sp.getString("nickname", "") ?: ""
+        set(v) = sp.edit().putString("nickname", v).apply()
+
+    @JvmStatic var avatarUrl: String
+        get() = sp.getString("avatar", "") ?: ""
+        set(v) = sp.edit().putString("avatar", v).apply()
+}

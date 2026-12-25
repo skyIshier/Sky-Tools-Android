@@ -1,0 +1,821 @@
+// SPDX-License-Identifier: MIT
+// SkyTools - Sky: Children of the Light companion toolkit.
+// Copyright (c) 2025 SkyTools Contributors. See the LICENSE file at the repository root.
+
+package com.sky.companion.ui;
+
+import android.app.Activity;
+import android.app.Dialog;
+import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
+import android.graphics.Color;
+import android.graphics.Typeface;
+import android.graphics.drawable.GradientDrawable;
+import android.os.Handler;
+import android.os.Looper;
+import android.text.InputType;
+import android.view.Gravity;
+import android.view.View;
+import android.view.inputmethod.EditorInfo;
+import android.widget.EditText;
+import android.widget.HorizontalScrollView;
+import android.widget.ImageView;
+import android.widget.LinearLayout;
+import android.widget.ScrollView;
+import android.widget.SeekBar;
+import android.widget.TextView;
+import android.widget.Toast;
+
+import com.google.zxing.BarcodeFormat;
+import com.google.zxing.EncodeHintType;
+import com.google.zxing.common.BitMatrix;
+import com.google.zxing.qrcode.QRCodeWriter;
+import com.sky.companion.R;
+import com.sky.companion.music.Bus;
+import com.sky.companion.music.MusicPrefs;
+import com.sky.companion.music.music.KugouSource;
+import com.sky.companion.music.music.MusicSource;
+import com.sky.companion.music.music.NeteaseSource;
+import com.sky.companion.music.music.Playlist;
+import com.sky.companion.music.music.Sources;
+import com.sky.companion.music.music.Track;
+import com.sky.companion.music.player.PlayerService;
+import com.sky.companion.music.ui.Covers;
+
+import java.util.ArrayList;
+import java.util.Hashtable;
+import java.util.List;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+
+/**
+ * 音乐页：三音源搜索 / 推荐 / 播放 / 逐字歌词 / 扫码登录（网易云 + 酷狗）。
+ * 引擎来自 MskyMusic（Bus / Sources / PlayerService），界面按 SkyTools 风格重写。
+ */
+public class MusicTab implements Bus.Listener {
+    private final MainActivity act;
+    private final Handler handler = new Handler(Looper.getMainLooper());
+    private final ExecutorService io = Executors.newSingleThreadExecutor();
+    private boolean destroyed = false;
+
+    // —— 播放卡视图 ——
+    private LinearLayout nowCard, playBtn, shuffleChip, repeatChip;
+    private ImageView coverView, playIcon;
+    private TextView titleView, artistView, qualityView, stateView, posView, durView;
+    private SeekBar seek;
+    private boolean userSeeking = false;
+
+    // —— 搜索 / 发现 ——
+    private LinearLayout resultsHost, discoverHost, accountHost, historyHost;
+    private TextView discoverHint;
+    private final List<Track> results = new ArrayList<>();
+
+    private final Runnable ticker = new Runnable() {
+        @Override public void run() {
+            if (destroyed) return;
+            updateProgress();
+            handler.postDelayed(this, 500);
+        }
+    };
+
+    public MusicTab(MainActivity a) { act = a; }
+
+    // ================================================================ 构建
+
+    public View build() {
+        LinearLayout col = Ui.col(act);
+        col.addView(Ui.iconTextRow(act, R.drawable.ic_music, "音乐", Ui.ink(act), 22));
+        col.addView(Ui.tv(act, "三音源在线听 · 网易云 / QQ / 酷狗 · 逐字歌词", 12, Ui.ink2(act)));
+        col.addView(Ui.vspace(act, 10));
+
+        col.addView(buildNowPlaying());
+        col.addView(Ui.vspace(act, 10));
+
+        LinearLayout search = Ui.card(act, 16);
+        search.addView(buildSourceRow());
+        search.addView(Ui.vspace(act, 10));
+        LinearLayout sr = Ui.row(act);
+        final EditText q = new EditText(act);
+        q.setHint("搜歌名、歌手、专辑");
+        q.setTextSize(14);
+        q.setTextColor(Ui.ink(act));
+        q.setHintTextColor(Ui.ink2(act));
+        q.setBackground(Ui.roundStroke(act, Ui.surface2(act), Ui.divider(act), 12));
+        q.setPadding(Ui.dp(act, 12), Ui.dp(act, 10), Ui.dp(act, 12), Ui.dp(act, 10));
+        q.setSingleLine(true);
+        q.setImeOptions(EditorInfo.IME_ACTION_SEARCH);
+        q.setInputType(InputType.TYPE_CLASS_TEXT);
+        q.setOnEditorActionListener((v, actionId, ev) -> {
+            if (actionId == EditorInfo.IME_ACTION_SEARCH) { doSearch(q.getText().toString().trim()); return true; }
+            return false;
+        });
+        sr.addView(q, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1));
+        sr.addView(Ui.hspace(act, 8));
+        sr.addView(Ui.iconBtn(act, R.drawable.ic_search, "搜索", true, v -> {
+            doSearch(q.getText().toString().trim());
+        }));
+        search.addView(sr);
+        historyHost = Ui.col(act);
+        search.addView(historyHost);
+        resultsHost = Ui.col(act);
+        search.addView(resultsHost);
+        col.addView(search);
+        col.addView(Ui.vspace(act, 10));
+
+        accountHost = Ui.col(act);
+        col.addView(accountHost);
+
+        LinearLayout discover = Ui.card(act, 16);
+        LinearLayout dh = Ui.row(act);
+        dh.addView(Ui.iconTextRow(act, R.drawable.ic_music, "发现", Ui.ink(act), 14),
+                new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1));
+        discover.addView(dh);
+        discover.addView(Ui.vspace(act, 8));
+        discoverHint = Ui.tv(act, "加载中…", 12, Ui.ink2(act));
+        discover.addView(discoverHint);
+        discoverHost = Ui.col(act);
+        discover.addView(discoverHost);
+        col.addView(discover);
+
+        Bus.addListener(this);
+        handler.post(ticker);
+        renderAccount();
+        renderHistory();
+        refreshNowPlaying();
+        loadDiscover();
+        return col;
+    }
+
+    /** 播放状态卡 */
+    private View buildNowPlaying() {
+        nowCard = Ui.card(act, 16);
+        nowCard.setBackground(Ui.round(act, Ui.blueSoft(act), 16));
+        LinearLayout head = Ui.row(act);
+        coverView = new ImageView(act);
+        coverView.setScaleType(ImageView.ScaleType.CENTER_CROP);
+        GradientDrawable cvBg = Ui.round(act, 0xFF000000, 12);
+        coverView.setBackground(cvBg);
+        coverView.setClipToOutline(true);
+        head.addView(coverView, new LinearLayout.LayoutParams(Ui.dp(act, 56), Ui.dp(act, 56)));
+        head.addView(Ui.hspace(act, 12));
+        LinearLayout info = Ui.col(act);
+        titleView = Ui.tv(act, "未在播放", 16, Ui.ink(act), Typeface.BOLD);
+        titleView.setSingleLine(true);
+        info.addView(titleView);
+        artistView = Ui.tv(act, "到上面搜一首歌吧", 12, Ui.ink2(act));
+        artistView.setSingleLine(true);
+        info.addView(artistView);
+        head.addView(info, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1));
+        nowCard.addView(head);
+        nowCard.addView(Ui.vspace(act, 10));
+
+        LinearLayout pr = Ui.row(act);
+        posView = Ui.tv(act, "0:00", 11, Ui.ink2(act));
+        pr.addView(posView);
+        seek = new SeekBar(act);
+        seek.setProgressTintList(android.content.res.ColorStateList.valueOf(Ui.blue(act)));
+        seek.setThumbTintList(android.content.res.ColorStateList.valueOf(Ui.blue(act)));
+        seek.setMax(1000);
+        seek.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+            @Override public void onProgressChanged(SeekBar s, int p, boolean fromUser) { }
+            @Override public void onStartTrackingTouch(SeekBar s) { userSeeking = true; }
+            @Override public void onStopTrackingTouch(SeekBar s) {
+                userSeeking = false;
+                PlayerService ps = PlayerService.getInstance();
+                long dur = Bus.getDurationMs();
+                if (ps != null && dur > 0) ps.seekTo(dur * s.getProgress() / 1000L);
+            }
+        });
+        pr.addView(seek, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1));
+        durView = Ui.tv(act, "0:00", 11, Ui.ink2(act));
+        pr.addView(durView);
+        nowCard.addView(pr);
+        nowCard.addView(Ui.vspace(act, 8));
+
+        LinearLayout cr = Ui.row(act);
+        cr.setGravity(Gravity.CENTER_VERTICAL);
+        repeatChip = chip("循环 · 列表", false, v -> {
+            PlayerService ps = PlayerService.getInstance();
+            if (ps != null) { ps.cycleRepeat(); refreshNowPlaying(); }
+        });
+        cr.addView(repeatChip);
+        cr.addView(Ui.hspace(act, 8));
+        LinearLayout prev = circleBtn(R.drawable.ic_prev, v -> PlayerService.start(act, PlayerService.ACTION_PREV));
+        cr.addView(prev);
+        cr.addView(new View(act), new LinearLayout.LayoutParams(0, 1, 1));
+        playBtn = Ui.col(act);
+        playBtn.setGravity(Gravity.CENTER);
+        int pd = Ui.dp(act, 58);
+        playBtn.setBackground(Ui.pressable(act, Ui.round(act, Ui.blue(act), pd / 2), pd / 2));
+        playBtn.setOnTouchListener(Ui.pressTouch());
+        playIcon = Icon.view(act, R.drawable.ic_play, 24, Color.WHITE);
+        playBtn.addView(playIcon, new LinearLayout.LayoutParams(pd, pd));
+        playBtn.setOnClickListener(v -> {
+            v.performHapticFeedback(android.view.HapticFeedbackConstants.VIRTUAL_KEY);
+            PlayerService.start(act, PlayerService.ACTION_TOGGLE);
+        });
+        cr.addView(playBtn);
+        cr.addView(new View(act), new LinearLayout.LayoutParams(0, 1, 1));
+        LinearLayout next = circleBtn(R.drawable.ic_next, v -> PlayerService.start(act, PlayerService.ACTION_NEXT));
+        cr.addView(next);
+        cr.addView(Ui.hspace(act, 8));
+        shuffleChip = chip("随机", false, v -> {
+            PlayerService ps = PlayerService.getInstance();
+            if (ps != null) { ps.toggleShuffle(); refreshNowPlaying(); }
+        });
+        cr.addView(shuffleChip);
+        nowCard.addView(cr);
+        nowCard.addView(Ui.vspace(act, 8));
+
+        LinearLayout info2 = Ui.row(act);
+        qualityView = Ui.tv(act, "", 11, Ui.blue(act), Typeface.BOLD);
+        info2.addView(qualityView);
+        info2.addView(Ui.hspace(act, 8));
+        stateView = Ui.tv(act, "", 11, Ui.ink2(act));
+        info2.addView(stateView, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1));
+        TextView lyricBtn = Ui.tv(act, "查看歌词", 11, Ui.blue(act), Typeface.BOLD);
+        lyricBtn.setPadding(Ui.dp(act, 6), Ui.dp(act, 2), Ui.dp(act, 2), Ui.dp(act, 2));
+        lyricBtn.setOnClickListener(v -> showLyrics());
+        info2.addView(lyricBtn);
+        nowCard.addView(info2);
+        return nowCard;
+    }
+
+    private final List<TextView> sourceChips = new ArrayList<>();
+
+    /** 音源切换行 */
+    private View buildSourceRow() {
+        sourceChips.clear();
+        LinearLayout row = Ui.row(act);
+        MusicSource[] all = MusicSource.values();
+        for (MusicSource ms : all) {
+            final TextView c = Ui.tv(act, ms.getLabel(), 12, Ui.ink(act), Typeface.BOLD);
+            c.setPadding(Ui.dp(act, 12), Ui.dp(act, 6), Ui.dp(act, 12), Ui.dp(act, 6));
+            c.setGravity(Gravity.CENTER);
+            c.setBackground(Ui.pressable(act, Ui.round(act, Ui.surface2(act), 12), 12));
+            c.setOnClickListener(v -> {
+                if (Sources.getSelected() == ms) return;
+                Sources.setSelected(ms);
+                Sources.saveSelected();
+                renderSourceStates();
+                renderAccount();
+                results.clear();
+                resultsHost.removeAllViews();
+                loadDiscover();
+            });
+            sourceChips.add(c);
+            row.addView(c, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1));
+            if (ms != all[all.length - 1]) row.addView(Ui.hspace(act, 6));
+        }
+        renderSourceStates();
+        return row;
+    }
+
+    private void renderSourceStates() {
+        MusicSource[] all = MusicSource.values();
+        for (int i = 0; i < sourceChips.size() && i < all.length; i++) {
+            TextView c = sourceChips.get(i);
+            boolean active = Sources.getSelected() == all[i];
+            c.setTextColor(active ? Color.WHITE : Ui.ink(act));
+            c.setBackground(Ui.round(act, active ? Ui.blue(act) : Ui.surface2(act), 12));
+        }
+    }
+
+    // ================================================================ 搜索 / 历史
+
+    private void doSearch(String query) {
+        if (query.isEmpty()) return;
+        MusicPrefs.addSearchHistory(query);
+        renderHistory();
+        resultsHost.removeAllViews();
+        resultsHost.addView(Ui.tv(act, "搜索中…", 12, Ui.ink2(act)));
+        final String q = query;
+        io.execute(() -> {
+            List<Track> found;
+            String err = null;
+            try { found = Sources.api().search(q); }
+            catch (Throwable t) {
+                found = new ArrayList<>();
+                err = t.getMessage() == null ? t.getClass().getSimpleName() : t.getMessage();
+            }
+            final List<Track> res = found;
+            final String error = err;
+            handler.post(() -> {
+                if (destroyed) return;
+                resultsHost.removeAllViews();
+                if (error != null) {
+                    resultsHost.addView(Ui.tv(act, "搜索失败：" + error, 12, Ui.ink2(act)));
+                    return;
+                }
+                results.clear();
+                results.addAll(res);
+                resultsHost.addView(Ui.tv(act, "“" + q + "” · " + res.size() + " 条结果（点击播放，长按下一首播放）", 11, Ui.ink2(act)));
+                resultsHost.addView(Ui.vspace(act, 4));
+                addTrackRows(resultsHost, res);
+            });
+        });
+    }
+
+    private void renderHistory() {
+        historyHost.removeAllViews();
+        List<String> h = MusicPrefs.getSearchHistory();
+        if (h.isEmpty()) return;
+        HorizontalScrollView hs = new HorizontalScrollView(act);
+        hs.setHorizontalScrollBarEnabled(false);
+        LinearLayout row = Ui.row(act);
+        row.addView(Ui.tv(act, "最近", 11, Ui.ink2(act)));
+        row.addView(Ui.hspace(act, 6));
+        for (String s : h) {
+            TextView c = Ui.tv(act, s, 11, Ui.ink(act));
+            c.setPadding(Ui.dp(act, 10), Ui.dp(act, 4), Ui.dp(act, 10), Ui.dp(act, 4));
+            c.setBackground(Ui.pressable(act, Ui.round(act, Ui.surface2(act), 11), 11));
+            c.setOnClickListener(v -> doSearch(s));
+            row.addView(c);
+            row.addView(Ui.hspace(act, 6));
+        }
+        hs.addView(row);
+        historyHost.addView(Ui.vspace(act, 6));
+        historyHost.addView(hs);
+    }
+
+    /** 歌曲行列表（点击播放 / 长按下一首播放） */
+    private void addTrackRows(LinearLayout host, List<Track> tracks) {
+        for (int i = 0; i < tracks.size(); i++) {
+            final Track t = tracks.get(i);
+            final int idx = i;
+            LinearLayout row = Ui.row(act);
+            row.setPadding(Ui.dp(act, 6), Ui.dp(act, 6), Ui.dp(act, 6), Ui.dp(act, 6));
+            row.setBackground(Ui.pressable(act, Ui.round(act, Color.TRANSPARENT, 12), 12));
+            ImageView cv = new ImageView(act);
+            cv.setScaleType(ImageView.ScaleType.CENTER_CROP);
+            cv.setBackground(Ui.round(act, 0xFF000000, 8));
+            cv.setClipToOutline(true);
+            Covers.INSTANCE.load(t.getCoverUrl(), cv);
+            row.addView(cv, new LinearLayout.LayoutParams(Ui.dp(act, 42), Ui.dp(act, 42)));
+            row.addView(Ui.hspace(act, 10));
+            LinearLayout mid = Ui.col(act);
+            TextView name = Ui.tv(act, t.getName(), 14, Ui.ink(act), Typeface.BOLD);
+            name.setSingleLine(true);
+            mid.addView(name);
+            String sub = t.getArtistText() + (t.getAlbum().isEmpty() ? "" : " · " + t.getAlbum());
+            TextView artist = Ui.tv(act, sub, 11, Ui.ink2(act));
+            artist.setSingleLine(true);
+            mid.addView(artist);
+            row.addView(mid, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1));
+            LinearLayout right = Ui.col(act);
+            right.setGravity(Gravity.END);
+            if (t.getVip()) right.addView(Ui.tv(act, "VIP", 10, Ui.orange(act), Typeface.BOLD));
+            right.addView(Ui.tv(act, fmtMs(t.getDurationMs()), 11, Ui.ink2(act)));
+            row.addView(right);
+            row.setOnClickListener(v -> playQueue(tracks, idx));
+            row.setOnLongClickListener(v -> {
+                PlayerService ps = PlayerService.getInstance();
+                if (ps != null) {
+                    ps.insertNext(t);
+                    return true;
+                }
+                return false;
+            });
+            host.addView(row);
+        }
+    }
+
+    private void playQueue(List<Track> tracks, int index) {
+        if (tracks.isEmpty()) return;
+        Bus.setPending(tracks, index);
+        PlayerService.start(act, PlayerService.ACTION_PLAY_QUEUE);
+    }
+
+    // ================================================================ 发现 / 账号
+
+    private void loadDiscover() {
+        discoverHost.removeAllViews();
+        if (discoverHint != null) discoverHint.setText("加载中…");
+        io.execute(() -> {
+            List<Playlist> rec = safePlaylists(() -> Sources.api().recommend());
+            List<Playlist> charts = safePlaylists(() -> Sources.api().charts());
+            List<Playlist> mine = new ArrayList<>();
+            try {
+                if (Sources.getSelected() == MusicSource.NETEASE && NeteaseSource.INSTANCE.getLoggedIn())
+                    mine = NeteaseSource.INSTANCE.userPlaylists();
+            } catch (Throwable ignored) { }
+            final List<Playlist> all = new ArrayList<>();
+            if (!mine.isEmpty()) all.addAll(mine.subList(0, Math.min(4, mine.size())));
+            all.addAll(rec);
+            final List<Playlist> chartList = charts;
+            handler.post(() -> {
+                if (destroyed) return;
+                if (discoverHint != null) discoverHint.setText("");
+                if (all.isEmpty() && chartList.isEmpty()) {
+                    if (discoverHint != null) discoverHint.setText("加载失败，稍后再试");
+                    return;
+                }
+                if (!all.isEmpty()) {
+                    discoverHost.addView(Ui.tv(act, "推荐歌单", 13, Ui.ink(act), Typeface.BOLD));
+                    discoverHost.addView(Ui.vspace(act, 4));
+                    addPlaylistRows(discoverHost, all.subList(0, Math.min(8, all.size())));
+                    discoverHost.addView(Ui.vspace(act, 8));
+                }
+                if (!chartList.isEmpty()) {
+                    discoverHost.addView(Ui.tv(act, "排行榜", 13, Ui.ink(act), Typeface.BOLD));
+                    discoverHost.addView(Ui.vspace(act, 4));
+                    addPlaylistRows(discoverHost, chartList.subList(0, Math.min(6, chartList.size())));
+                }
+            });
+        });
+    }
+
+    private interface PlaylistCall { List<Playlist> run(); }
+
+    private List<Playlist> safePlaylists(PlaylistCall c) {
+        try { List<Playlist> r = c.run(); return r == null ? new ArrayList<>() : r; }
+        catch (Throwable t) { return new ArrayList<>(); }
+    }
+
+    private void addPlaylistRows(LinearLayout host, List<Playlist> lists) {
+        for (Playlist p : lists) {
+            LinearLayout row = Ui.row(act);
+            row.setPadding(Ui.dp(act, 4), Ui.dp(act, 5), Ui.dp(act, 4), Ui.dp(act, 5));
+            row.setBackground(Ui.pressable(act, Ui.round(act, Ui.surface2(act), 12), 12));
+            ImageView cv = new ImageView(act);
+            cv.setScaleType(ImageView.ScaleType.CENTER_CROP);
+            cv.setBackground(Ui.round(act, 0xFF000000, 8));
+            cv.setClipToOutline(true);
+            Covers.INSTANCE.load(p.getCoverUrl(), cv);
+            row.addView(cv, new LinearLayout.LayoutParams(Ui.dp(act, 40), Ui.dp(act, 40)));
+            row.addView(Ui.hspace(act, 10));
+            LinearLayout mid = Ui.col(act);
+            TextView name = Ui.tv(act, p.getName(), 13, Ui.ink(act), Typeface.BOLD);
+            name.setSingleLine(true);
+            mid.addView(name);
+            mid.addView(Ui.tv(act, p.getCount() > 0 ? p.getCount() + " 首" : "歌单", 11, Ui.ink2(act)));
+            row.addView(mid, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1));
+            row.setOnClickListener(v -> openPlaylist(p));
+            host.addView(row);
+        }
+    }
+
+    private void openPlaylist(Playlist p) {
+        LinearLayout host = Ui.col(act);
+        TextView status = Ui.tv(act, "加载中…", 12, Ui.ink2(act));
+        host.addView(status);
+        Dialog d = new Sheet.Builder(act).setTitle(p.getName()).setView(host)
+                .setNegativeButton("关闭", null).show();
+        io.execute(() -> {
+            List<Track> tracks;
+            String err = null;
+            try { tracks = Sources.api().playlistTracks(p); }
+            catch (Throwable t) {
+                tracks = new ArrayList<>();
+                err = t.getMessage() == null ? t.getClass().getSimpleName() : t.getMessage();
+            }
+            final List<Track> res = tracks;
+            final String error = err;
+            handler.post(() -> {
+                if (destroyed) return;
+                host.removeAllViews();
+                if (error != null) { host.addView(Ui.tv(act, "加载失败：" + error, 12, Ui.ink2(act))); return; }
+                if (res.isEmpty()) { host.addView(Ui.tv(act, "歌单为空", 12, Ui.ink2(act))); return; }
+                ScrollView sv = new ScrollView(act);
+                LinearLayout list = Ui.col(act);
+                addTrackRows(list, res);
+                sv.addView(list);
+                host.addView(sv, new LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.MATCH_PARENT, Ui.dp(act, 380)));
+            });
+        });
+    }
+
+    private void renderAccount() {
+        accountHost.removeAllViews();
+        LinearLayout card = Ui.card(act, 14);
+        MusicSource ms = Sources.getSelected();
+        LinearLayout row = Ui.row(act);
+        row.addView(Ui.iconTextRow(act, R.drawable.ic_music, "账号", Ui.ink(act), 14),
+                new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1));
+        card.addView(row);
+        card.addView(Ui.vspace(act, 6));
+        if (ms == MusicSource.QQ) {
+            card.addView(Ui.tv(act, "QQ 音乐音源为免登录使用（搜索、榜单、试听），无需登录。", 12, Ui.ink2(act)));
+        } else {
+            boolean loggedIn = ms == MusicSource.NETEASE
+                    ? NeteaseSource.INSTANCE.getLoggedIn()
+                    : KugouSource.INSTANCE.getLoggedIn();
+            if (loggedIn) {
+                String nick = MusicPrefs.getNickname();
+                card.addView(Ui.tv(act, nick.isEmpty() ? "已登录" : "已登录 · " + nick, 12, Ui.green(act), Typeface.BOLD));
+                card.addView(Ui.vspace(act, 6));
+                card.addView(Ui.iconBtn(act, R.drawable.ic_close, "退出登录", false, v -> {
+                    if (ms == MusicSource.NETEASE) NeteaseSource.INSTANCE.logout();
+                    else KugouSource.INSTANCE.logout();
+                    MusicPrefs.setNickname("");
+                    renderAccount();
+                    loadDiscover();
+                    toast("已退出登录");
+                }));
+            } else {
+                card.addView(Ui.tv(act, "登录后可用：我的歌单、每日推荐、更高音质（" + ms.getLabel() + "）。", 12, Ui.ink2(act)));
+                card.addView(Ui.vspace(act, 6));
+                card.addView(Ui.iconBtn(act, R.drawable.ic_check, "扫码登录", true, v -> showLogin(ms)));
+            }
+        }
+        accountHost.addView(card);
+    }
+
+    // ================================================================ 扫码登录
+
+    private void showLogin(MusicSource ms) {
+        LinearLayout host = Ui.col(act);
+        host.setGravity(Gravity.CENTER_HORIZONTAL);
+        TextView tip = Ui.tv(act, ms == MusicSource.NETEASE ? "用网易云音乐 App 扫码" : "用酷狗音乐 App 扫码",
+                15, Ui.ink(act), Typeface.BOLD);
+        tip.setGravity(Gravity.CENTER);
+        host.addView(tip);
+        ImageView qr = new ImageView(act);
+        qr.setBackground(Ui.round(act, Color.WHITE, 14));
+        qr.setPadding(Ui.dp(act, 8), Ui.dp(act, 8), Ui.dp(act, 8), Ui.dp(act, 8));
+        host.addView(qr, new LinearLayout.LayoutParams(Ui.dp(act, 220), Ui.dp(act, 220)));
+        TextView status = Ui.tv(act, "正在获取二维码…", 13, Ui.blue(act), Typeface.BOLD);
+        status.setGravity(Gravity.CENTER);
+        host.addView(status);
+        final boolean[] alive = {true};
+        Dialog d = new Sheet.Builder(act).setTitle("扫码登录").setView(host)
+                .setNegativeButton("取消", null).show();
+        d.setOnDismissListener(dl -> alive[0] = false);
+        io.execute(() -> {
+            try {
+                if (ms == MusicSource.NETEASE) {
+                    String key = NeteaseSource.INSTANCE.createQrKey();
+                    if (key == null) { post(status, "二维码获取失败，请重试"); return; }
+                    Bitmap bmp = qrBitmap(NeteaseSource.INSTANCE.qrUrl(key), 560);
+                    postImg(qr, bmp);
+                    for (int i = 0; i < 150 && alive[0]; i++) {
+                        Thread.sleep(1600);
+                        if (!alive[0]) return;
+                        kotlin.Pair<Integer, String> pr = NeteaseSource.INSTANCE.pollQr(key);
+                        int code = pr.getFirst() == null ? 801 : pr.getFirst();
+                        if (code == 803 && pr.getSecond() != null) {
+                            NeteaseSource.INSTANCE.saveCookie(pr.getSecond());
+                            try { NeteaseSource.INSTANCE.loadAccount(); } catch (Throwable ignored) { }
+                            postDone(alive, "登录成功");
+                            return;
+                        }
+                        String msg = code == 802 ? "已扫码，请在手机上确认" : code == 800 ? "二维码已过期，请重新打开" : "等待扫码…";
+                        post(status, msg);
+                        if (code == 800) return;
+                    }
+                } else {
+                    kotlin.Pair<String, String> cr = KugouSource.INSTANCE.createQr();
+                    if (cr == null) { post(status, "二维码获取失败，请重试"); return; }
+                    byte[] bytes = android.util.Base64.decode(cr.getSecond(), android.util.Base64.DEFAULT);
+                    Bitmap bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.length);
+                    postImg(qr, bmp);
+                    for (int i = 0; i < 150 && alive[0]; i++) {
+                        Thread.sleep(1600);
+                        if (!alive[0]) return;
+                        kotlin.Pair<Integer, ?> pr = KugouSource.INSTANCE.pollQr(cr.getFirst());
+                        int code = pr.getFirst() == null ? 1 : pr.getFirst();
+                        if (code == 4) {
+                            try { KugouSource.INSTANCE.loadAccount(); } catch (Throwable ignored) { }
+                            postDone(alive, "登录成功");
+                            return;
+                        }
+                        String msg = code == 2 ? "已扫码，请在手机上确认" : "等待扫码…";
+                        post(status, msg);
+                    }
+                }
+            } catch (Throwable t) {
+                post(status, "登录失败：" + t.getClass().getSimpleName());
+            }
+        });
+    }
+
+    private void post(final TextView tv, final String s) {
+        handler.post(() -> { if (!destroyed) tv.setText(s); });
+    }
+
+    private void postImg(final ImageView iv, final Bitmap b) {
+        handler.post(() -> {
+            if (destroyed || b == null) return;
+            iv.setImageBitmap(b);
+        });
+    }
+
+    private void postDone(final boolean[] alive, final String msg) {
+        handler.post(() -> {
+            if (destroyed) return;
+            alive[0] = false;
+            toast(msg);
+            renderAccount();
+            loadDiscover();
+        });
+    }
+
+    private Bitmap qrBitmap(String content, int size) {
+        try {
+            Hashtable<EncodeHintType, Object> hints = new Hashtable<>();
+            hints.put(EncodeHintType.MARGIN, 1);
+            BitMatrix m = new QRCodeWriter().encode(content, BarcodeFormat.QR_CODE, size, size, hints);
+            Bitmap bmp = Bitmap.createBitmap(size, size, Bitmap.Config.RGB_565);
+            int[] px = new int[size * size];
+            for (int y = 0; y < size; y++) {
+                for (int x = 0; x < size; x++) {
+                    px[y * size + x] = m.get(x, y) ? 0xFF000000 : 0xFFFFFFFF;
+                }
+            }
+            bmp.setPixels(px, 0, size, 0, 0, size, size);
+            return bmp;
+        } catch (Throwable t) {
+            return null;
+        }
+    }
+
+    // ================================================================ 歌词
+
+    private void showLyrics() {
+        Track t = Bus.getCurrent();
+        if (t == null) return;
+        LinearLayout host = Ui.col(act);
+        final List<TextView> lineViews = new ArrayList<>();
+        final int[] cur = {-1};
+        final boolean[] alive = {true};
+        com.sky.companion.music.lyrics.Lyrics L = Bus.getLyrics();
+        if (L == null) {
+            host.addView(Ui.tv(act, Bus.getState() == Bus.State.LOADING ? "歌词加载中…" : "暂无歌词", 13, Ui.ink2(act)));
+        } else {
+            ScrollView sv = new ScrollView(act);
+            LinearLayout list = Ui.col(act);
+            for (com.sky.companion.music.lyrics.LyricLine ln : L.getLines()) {
+                TextView tv = Ui.tv(act, ln.getText(), 14, Ui.ink2(act));
+                tv.setLineSpacing(Ui.dp(act, 4), 1f);
+                if (ln.getTranslation() != null && !ln.getTranslation().isEmpty()) {
+                    TextView tr = Ui.tv(act, ln.getTranslation(), 11, Ui.ink2(act));
+                    LinearLayout block = Ui.col(act);
+                    block.addView(tv);
+                    block.addView(tr);
+                    list.addView(block);
+                    list.addView(Ui.vspace(act, 8));
+                    lineViews.add(tv);
+                } else {
+                    list.addView(tv);
+                    list.addView(Ui.vspace(act, 8));
+                    lineViews.add(tv);
+                }
+            }
+            sv.addView(list);
+            host.addView(sv, new LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT, Ui.dp(act, 420)));
+        }
+        Dialog d = new Sheet.Builder(act).setTitle(t.getName()).setView(host)
+                .setNegativeButton("关闭", null).show();
+        d.setOnDismissListener(dl -> alive[0] = false);
+        Runnable tick = new Runnable() {
+            @Override public void run() {
+                if (destroyed || !alive[0]) return;
+                com.sky.companion.music.lyrics.Lyrics ly = Bus.getLyrics();
+                if (ly != null && !lineViews.isEmpty()) {
+                    int idx = ly.indexAt(Bus.livePosition());
+                    if (idx != cur[0]) {
+                        cur[0] = idx;
+                        for (int i = 0; i < lineViews.size(); i++) {
+                            TextView v = lineViews.get(i);
+                            if (i == idx) {
+                                v.setTextColor(Ui.blue(act));
+                                v.setTypeface(Typeface.DEFAULT_BOLD, Typeface.BOLD);
+                                v.setTextSize(16);
+                            } else {
+                                v.setTextColor(Ui.ink2(act));
+                                v.setTypeface(Typeface.DEFAULT);
+                                v.setTextSize(14);
+                            }
+                        }
+                        if (idx >= 0 && idx < lineViews.size()) {
+                            View line = lineViews.get(idx);
+                            line.post(() -> {
+                                if (line.getParent() instanceof View) {
+                                    ((View) line.getParent()).requestRectangleOnScreen(
+                                            new android.graphics.Rect(0, 0, line.getWidth(), line.getHeight()));
+                                }
+                            });
+                        }
+                    }
+                }
+                handler.postDelayed(this, 120);
+            }
+        };
+        handler.post(tick);
+    }
+
+    // ================================================================ 播放状态刷新
+
+    @Override public void onPlayerChanged() {
+        handler.post(() -> {
+            if (destroyed) return;
+            refreshNowPlaying();
+        });
+    }
+
+    private void refreshNowPlaying() {
+        if (nowCard == null) return;
+        Track t = Bus.getCurrent();
+        if (t == null) {
+            nowCard.setVisibility(View.GONE);
+            return;
+        }
+        nowCard.setVisibility(View.VISIBLE);
+        titleView.setText(t.getName());
+        artistView.setText(t.getArtistText() + (t.getAlbum().isEmpty() ? "" : " · " + t.getAlbum()));
+        if (coverView != null) {
+            coverView.setImageDrawable(null);
+            Covers.INSTANCE.load(t.getCoverUrl(), coverView);
+        }
+        updateProgress();
+    }
+
+    private void updateProgress() {
+        if (destroyed || seek == null) return;
+        Track t = Bus.getCurrent();
+        if (t == null) return;
+        Bus.State st = Bus.getState();
+        long dur = Bus.getDurationMs();
+        long pos = Bus.livePosition();
+        if (!userSeeking) {
+            if (dur > 0) seek.setProgress((int) Math.min(1000L, pos * 1000L / dur));
+            else seek.setProgress(0);
+        }
+        posView.setText(fmtMs(pos));
+        durView.setText(fmtMs(dur));
+        boolean playing = st == Bus.State.PLAYING;
+        if (playIcon != null) {
+            int want = playing ? R.drawable.ic_pause : R.drawable.ic_play;
+            if (playIcon.getTag() == null || ((Integer) playIcon.getTag()) != want) {
+                playIcon.setTag(want);
+                playIcon.setImageResource(want);
+                playIcon.setColorFilter(Color.WHITE);
+            }
+        }
+        String q = Bus.getPlayingQuality();
+        String ql = q == null || q.isEmpty() ? "" : q.toUpperCase();
+        if (Bus.getTrial()) ql += " · 试听";
+        qualityView.setText(ql);
+        String state;
+        switch (st) {
+            case LOADING: state = "缓冲中…"; break;
+            case PAUSED: state = "已暂停"; break;
+            case ERROR: state = Bus.getMessage().isEmpty() ? "出错了" : Bus.getMessage(); break;
+            case STOPPED: state = "未在播放"; break;
+            default: state = Bus.getMessage().isEmpty() ? "正在播放" : Bus.getMessage(); break;
+        }
+        stateView.setText(state);
+        String[] repeats = {"循环 · 列表", "循环 · 单曲", "播完即停"};
+        if (repeatChip != null) ((TextView) repeatChip.getChildAt(0)).setText(repeats[Math.max(0, Math.min(2, Bus.getRepeatMode()))]);
+        if (shuffleChip != null) {
+            TextView tv = (TextView) shuffleChip.getChildAt(0);
+            tv.setText(Bus.getShuffle() ? "随机 · 开" : "随机");
+            tv.setTextColor(Bus.getShuffle() ? Color.WHITE : Ui.ink(act));
+            shuffleChip.setBackground(Ui.round(act, Bus.getShuffle() ? Ui.blue(act) : Ui.surface2(act), 12));
+        }
+    }
+
+    // ================================================================ 工具
+
+    private LinearLayout chip(String text, boolean filled, View.OnClickListener l) {
+        TextView tv = Ui.tv(act, text, 11, filled ? Color.WHITE : Ui.ink(act), Typeface.BOLD);
+        tv.setPadding(Ui.dp(act, 10), Ui.dp(act, 5), Ui.dp(act, 10), Ui.dp(act, 5));
+        LinearLayout wrap = new LinearLayout(act);
+        wrap.setOrientation(LinearLayout.VERTICAL);
+        wrap.setBackground(Ui.pressable(act, Ui.round(act, filled ? Ui.blue(act) : Ui.surface2(act), 12), 12));
+        wrap.setOnTouchListener(Ui.pressTouch());
+        wrap.addView(tv);
+        wrap.setOnClickListener(l);
+        return wrap;
+    }
+
+    private LinearLayout circleBtn(int iconRes, View.OnClickListener l) {
+        LinearLayout b = new LinearLayout(act);
+        b.setGravity(Gravity.CENTER);
+        int d = Ui.dp(act, 44);
+        b.setBackground(Ui.pressable(act, Ui.round(act, Ui.surface2(act), d / 2), d / 2));
+        b.setOnTouchListener(Ui.pressTouch());
+        b.addView(Icon.view(act, iconRes, 18, Ui.ink(act)), new LinearLayout.LayoutParams(d, d));
+        b.setOnClickListener(l);
+        return b;
+    }
+
+    private static String fmtMs(long ms) {
+        if (ms <= 0) return "0:00";
+        long s = ms / 1000;
+        return (s / 60) + ":" + String.format(java.util.Locale.US, "%02d", s % 60);
+    }
+
+    private void toast(String s) {
+        try { Toast.makeText(act, s, Toast.LENGTH_SHORT).show(); } catch (Throwable ignored) { }
+    }
+
+    public void destroy() {
+        destroyed = true;
+        try { Bus.removeListener(this); } catch (Throwable ignored) { }
+        handler.removeCallbacksAndMessages(null);
+        io.shutdownNow();
+    }
+}
