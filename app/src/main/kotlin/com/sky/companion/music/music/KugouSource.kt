@@ -236,6 +236,12 @@ object KugouSource : SourceApi {
         val title = value("songname", "SongName", "songName", "audio_name").ifEmpty {
             filename.substringAfter(" - ", filename)
         }
+        val artistIds = ArrayList<String>()
+        song.optJSONArray("singerinfo")?.let { arr ->
+            for (i in 0 until arr.length()) {
+                arr.optJSONObject(i)?.optString("singerid")?.takeIf { it.matches(Regex("[0-9]{1,20}")) }?.let { artistIds += it }
+            }
+        }
         val names = song.optJSONArray("singerinfo")?.let { arr ->
             (0 until arr.length()).mapNotNull { arr.optJSONObject(it)?.optString("name")?.takeIf { s -> s.isNotBlank() } }
         }?.ifEmpty {
@@ -260,6 +266,7 @@ object KugouSource : SourceApi {
             coverUrl = fixImage(cover), durationMs = ms,
             // pay_type 1 = 单曲付费（VIP），0/2/8 等按免费处理
             vip = song.optInt("pay_type", 0) == 1 || song.optInt("is_vip", 0) == 1,
+            artistIds = artistIds,
         )
     }
 
@@ -382,8 +389,71 @@ object KugouSource : SourceApi {
         return Playlist(MusicSource.KUGOU, "kugou:daily", "每日推荐", songs.firstOrNull()?.coverUrl ?: "", songs.size)
     }
 
+    // ------------------------------------------------------------- 歌手 / 专辑（公开接口，免登录）
+
+    class ArtistPage(val id: String, val name: String, val picUrl: String, val brief: String, val songs: List<Track>)
+
+    private const val MOBILE_BASE = "https://mobileservice.kugou.com/api/v3/"
+
+    private fun mobileGet(path: String): org.json.JSONObject? = runCatching {
+        val o = com.sky.companion.music.net.getJsonCompat(MOBILE_BASE + path, referer = "https://m.kugou.com/")
+        if (o == null || o.optInt("status", 0) != 1) null else o.optJSONObject("data")
+    }.getOrNull()
+
+    /** 歌曲里是否带了歌手 id */
+    fun hasArtistId(t: Track): Boolean = t.artistIds.any { it.matches(Regex("[0-9]{1,20}")) }
+
+    /** 按名字找歌手 id（手机版搜索歌手） */
+    fun findArtist(name: String): String {
+        if (name.isBlank()) return ""
+        val o = mobileGet("search/singer?keyword=" + java.net.URLEncoder.encode(name.trim(), "UTF-8") + "&page=1&pagesize=5")
+            ?: return ""
+        val arr = o.optJSONArray("info") ?: return ""
+        for (i in 0 until arr.length()) {
+            val it2 = arr.optJSONObject(i) ?: continue
+            if (it2.optString("singername").equals(name.trim(), ignoreCase = true)) {
+                val id = it2.optString("singerid")
+                if (id.matches(Regex("[0-9]{1,20}"))) return id
+            }
+        }
+        val first = arr.optJSONObject(0)?.optString("singerid") ?: ""
+        return if (first.matches(Regex("[0-9]{1,20}"))) first else ""
+    }
+
+    /** 歌手页：信息 + 热门 50 首 */
+    fun artistPage(id: String): ArtistPage? {
+        if (!id.matches(Regex("[0-9]{1,20}"))) return null
+        val info = mobileGet("singer/info?singerid=$id") ?: return null
+        val songs = mobileGet("singer/song?singerid=$id&page=1&pagesize=50")
+        val pic = fixImage(info.optString("imgurl"))
+        val hot = songs?.optJSONArray("info")?.let { arr ->
+            (0 until arr.length()).mapNotNull { i ->
+                arr.optJSONObject(i)?.let { o2 -> parseTrack(o2) }
+            }
+        } ?: emptyList()
+        return ArtistPage(
+            id = id,
+            name = info.optString("singername"),
+            picUrl = pic,
+            brief = info.optString("intro").ifEmpty { info.optString("profile") }.trim(),
+            songs = hot,
+        )
+    }
+
+    /** 专辑页（albumid 数字） */
+    fun albumPage(albumId: String): ArtistPage? {
+        if (!albumId.matches(Regex("[0-9]{1,20}")) || albumId.trimStart('0').isEmpty()) return null
+        val out = LinkedHashMap<String, Track>()
+        val data = mobileGet("album/song?albumid=$albumId&page=1&pagesize=100") ?: return null
+        data.optJSONArray("info")?.let { arr ->
+            for (i in 0 until arr.length()) arr.optJSONObject(i)?.let { o2 -> parseTrack(o2)?.let { out[it.key] = it } }
+        }
+        return ArtistPage(albumId, "专辑", out.values.firstOrNull()?.coverUrl ?: "", "", out.values.toList())
+    }
+
     override fun playlistTracks(playlist: Playlist): List<Track> {
         return when {
+            playlist.id.startsWith("album:") -> albumPage(playlist.id.removePrefix("album:"))?.songs ?: emptyList()
             playlist.id == "kugou:daily" -> {
                 dailyCache?.takeIf { it.first == java.text.SimpleDateFormat("yyyyMMdd", java.util.Locale.US).format(java.util.Date()) }?.second
                     ?: dailySongs()

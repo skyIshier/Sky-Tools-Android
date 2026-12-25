@@ -5,6 +5,7 @@
 package com.sky.companion.ui;
 
 import android.app.Activity;
+import android.content.Intent;
 import android.app.Dialog;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
@@ -91,6 +92,13 @@ public class MusicTab implements Bus.Listener {
         LinearLayout col = Ui.col(act);
         col.addView(Ui.iconTextRow(act, R.drawable.ic_music, "音乐", Ui.ink(act), 22));
         col.addView(Ui.tv(act, "三音源在线听 · 网易云 / QQ / 酷狗 · 逐字歌词", 12, Ui.ink2(act)));
+        col.addView(Ui.vspace(act, 10));
+
+        LinearLayout topActs = Ui.row(act);
+        topActs.addView(Ui.iconBtn(act, R.drawable.ic_settings, "歌词外观与动态", false, v -> act.showLyricLook()), new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1));
+        topActs.addView(Ui.hspace(act, 8));
+        topActs.addView(Ui.iconBtn(act, R.drawable.ic_refresh, "刷新发现", false, v -> loadDiscover()), new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1));
+        col.addView(topActs);
         col.addView(Ui.vspace(act, 10));
 
         col.addView(buildNowPlaying());
@@ -363,9 +371,10 @@ public class MusicTab implements Bus.Listener {
         }
     }
 
+    /** 长按歌曲菜单：下一首播放 / 加入队列 / 立即播放 / 收藏到歌单 / 歌手 / 专辑 */
     private void showTrackMenuSheet(final Track t) {
         new Sheet.Builder(act).setTitle(t.getName())
-                .setItems(new String[]{"下一首播放", "加入队列（末尾）", "立即播放", "收藏到网易云歌单"}, (d, w) -> {
+                .setItems(new String[]{"下一首播放", "加入队列（末尾）", "立即播放", "收藏到网易云歌单", "查看歌手", "查看专辑"}, (d, w) -> {
                     PlayerService ps = PlayerService.getInstance();
                     if (w == 0) {
                         if (ps != null) { ps.insertNext(t); toast("已排到下一首"); }
@@ -375,11 +384,176 @@ public class MusicTab implements Bus.Listener {
                         toast("已加入队列末尾");
                     } else if (w == 2) {
                         playQueue(java.util.Collections.singletonList(t), 0);
-                    } else {
+                    } else if (w == 3) {
                         showAddToPlaylistSheet(t);
+                    } else if (w == 4) {
+                        openArtist(t);
+                    } else {
+                        openAlbum(t);
                     }
                 })
                 .setNegativeButton("取消", null).show();
+    }
+
+    /** 歌手页（主界面）：信息 + 热门 50 首，可播整组/加入队列 */
+    private void openArtist(final Track t) {
+        final String name = t.getArtists().isEmpty() ? "" : t.getArtists().get(0);
+        if (name.isEmpty()) { toast("没有歌手信息"); return; }
+        LinearLayout host = Ui.col(act);
+        TextView status = Ui.tv(act, "正在加载歌手…", 12, Ui.ink2(act));
+        host.addView(status);
+        Dialog d = new Sheet.Builder(act).setTitle("歌手 · " + name).setView(host)
+                .setNegativeButton("关闭", null).show();
+        io.execute(() -> {
+            List<Track> songs = new ArrayList<>();
+            String pic = "";
+            String brief = "";
+            try {
+                if (t.getSource() == MusicSource.NETEASE) {
+                    long id = -1;
+                    for (String sm : t.getArtistIds()) {
+                        long v = 0;
+                        try { v = Long.parseLong(sm); } catch (Exception ignored) { }
+                        if (v > 0) { id = v; break; }
+                    }
+                    if (id <= 0) id = NeteaseSource.INSTANCE.findArtist(name);
+                    if (id > 0) {
+                        NeteaseSource.ArtistPage pg = NeteaseSource.INSTANCE.artistPage(id);
+                        if (pg != null) { songs = pg.getSongs(); pic = pg.getPicUrl(); brief = pg.getBrief(); }
+                    }
+                } else if (t.getSource() == MusicSource.QQ) {
+                    String mid = "";
+                    for (String sm : t.getArtistIds()) if (sm.matches("[A-Za-z0-9]{1,64}")) { mid = sm; break; }
+                    if (mid.isEmpty()) mid = QqSource.INSTANCE.findArtist(name);
+                    if (!mid.isEmpty()) {
+                        QqSource.ArtistPage pg = QqSource.INSTANCE.artistPage(mid);
+                        if (pg != null) { songs = pg.getSongs(); pic = pg.getPicUrl(); brief = pg.getBrief(); }
+                    }
+                } else {
+                    String id = "";
+                    for (String sm : t.getArtistIds()) if (sm.matches("[0-9]{1,20}")) { id = sm; break; }
+                    if (id.isEmpty()) id = KugouSource.INSTANCE.findArtist(name);
+                    if (!id.isEmpty()) {
+                        KugouSource.ArtistPage pg = KugouSource.INSTANCE.artistPage(id);
+                        if (pg != null) { songs = pg.getSongs(); pic = pg.getPicUrl(); brief = pg.getBrief(); }
+                    }
+                }
+            } catch (Throwable ignored) { }
+            final List<Track> res = songs;
+            final String picUrl = pic;
+            final String bio = brief;
+            handler.post(() -> {
+                if (destroyed) return;
+                host.removeAllViews();
+                if (!picUrl.isEmpty()) {
+                    ImageView head = new ImageView(act);
+                    head.setScaleType(ImageView.ScaleType.CENTER_CROP);
+                    head.setBackground(Ui.round(act, 0xFF000000, 16));
+                    head.setClipToOutline(true);
+                    Covers.INSTANCE.load(picUrl, head);
+                    host.addView(head, new LinearLayout.LayoutParams(Ui.dp(act, 64), Ui.dp(act, 64)));
+                }
+                if (bio != null && !bio.isEmpty()) {
+                    TextView b = Ui.tv(act, bio, 11, Ui.ink2(act));
+                    b.setMaxLines(4);
+                    host.addView(b);
+                    host.addView(Ui.vspace(act, 6));
+                }
+                if (res.isEmpty()) { host.addView(Ui.tv(act, "没有找到这位歌手的歌", 12, Ui.ink2(act))); return; }
+                LinearLayout acts = Ui.row(act);
+                acts.addView(Ui.iconBtn(act, R.drawable.ic_play, "播放全部", true, v -> playQueue(res, 0)),
+                        new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1));
+                acts.addView(Ui.hspace(act, 8));
+                acts.addView(Ui.iconBtn(act, R.drawable.ic_music, "＋队列", false, v -> {
+                    for (Track x : res) Bus.appendQueue(x);
+                    toast("已把 " + res.size() + " 首加入队列末尾");
+                }), new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1));
+                host.addView(acts);
+                host.addView(Ui.vspace(act, 6));
+                ScrollView sv = new ScrollView(act);
+                LinearLayout list = Ui.col(act);
+                addTrackRows(list, res);
+                sv.addView(list);
+                host.addView(sv, new LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.MATCH_PARENT, Ui.dp(act, 360)));
+            });
+        });
+    }
+
+    /** 专辑页（主界面）：封面 + 专辑全部歌 */
+    private void openAlbum(final Track t) {
+        final String albumId = t.getAlbumId() == null ? "" : t.getAlbumId();
+        if (albumId.isEmpty()) { toast("这首歌没有专辑信息"); return; }
+        LinearLayout host = Ui.col(act);
+        TextView status = Ui.tv(act, "正在加载专辑…", 12, Ui.ink2(act));
+        host.addView(status);
+        Dialog d = new Sheet.Builder(act).setTitle("专辑 · " + (t.getAlbum() == null ? "" : t.getAlbum())).setView(host)
+                .setNegativeButton("关闭", null).show();
+        io.execute(() -> {
+            List<Track> songs = new ArrayList<>();
+            String pic = t.getCoverUrl() == null ? "" : t.getCoverUrl();
+            String title = t.getAlbum() == null ? "" : t.getAlbum();
+            try {
+                if (t.getSource() == MusicSource.NETEASE) {
+                    long id = -1;
+                    try { id = Long.parseLong(albumId); } catch (Exception ignored) { }
+                    if (id > 0) {
+                        NeteaseSource.ArtistPage pg = NeteaseSource.INSTANCE.albumPage(id);
+                        if (pg != null) { songs = pg.getSongs(); if (!pg.getPicUrl().isEmpty()) pic = pg.getPicUrl(); title = pg.getName(); }
+                    }
+                } else if (t.getSource() == MusicSource.QQ) {
+                    QqSource.ArtistPage pg = QqSource.INSTANCE.albumPage(albumId);
+                    if (pg != null) { songs = pg.getSongs(); if (!pg.getPicUrl().isEmpty()) pic = pg.getPicUrl(); }
+                } else {
+                    KugouSource.ArtistPage pg = KugouSource.INSTANCE.albumPage(albumId);
+                    if (pg != null) { songs = pg.getSongs(); if (!pg.getPicUrl().isEmpty()) pic = pg.getPicUrl(); }
+                }
+            } catch (Throwable ignored) { }
+            final List<Track> res = songs;
+            final String picUrl = pic;
+            final String ttl = title;
+            handler.post(() -> {
+                if (destroyed) return;
+                host.removeAllViews();
+                host.addView(Ui.tv(act, ttl, 14, Ui.ink(act), Typeface.BOLD));
+                if (!picUrl.isEmpty()) {
+                    ImageView head = new ImageView(act);
+                    head.setScaleType(ImageView.ScaleType.CENTER_CROP);
+                    head.setBackground(Ui.round(act, 0xFF000000, 16));
+                    head.setClipToOutline(true);
+                    Covers.INSTANCE.load(picUrl, head);
+                    host.addView(head, new LinearLayout.LayoutParams(Ui.dp(act, 84), Ui.dp(act, 84)));
+                }
+                host.addView(Ui.vspace(act, 6));
+                if (res.isEmpty()) { host.addView(Ui.tv(act, "专辑没有歌曲", 12, Ui.ink2(act))); return; }
+                LinearLayout acts = Ui.row(act);
+                acts.addView(Ui.iconBtn(act, R.drawable.ic_play, "播放全部", true, v -> playQueue(res, 0)),
+                        new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1));
+                acts.addView(Ui.hspace(act, 8));
+                acts.addView(Ui.iconBtn(act, R.drawable.ic_music, "＋队列", false, v -> {
+                    for (Track x : res) Bus.appendQueue(x);
+                    toast("已把 " + res.size() + " 首加入队列末尾");
+                }), new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1));
+                host.addView(acts);
+                host.addView(Ui.vspace(act, 6));
+                ScrollView sv = new ScrollView(act);
+                LinearLayout list = Ui.col(act);
+                addTrackRows(list, res);
+                sv.addView(list);
+                host.addView(sv, new LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.MATCH_PARENT, Ui.dp(act, 380)));
+            });
+        });
+    }
+
+    /** 内置浏览器打开官网登录页，登录后自动抓 Cookie 并保存 */
+    private void openWebLogin(final MusicSource ms) {
+        try {
+            Intent i = new Intent(act, WebLoginActivity.class);
+            i.putExtra(WebLoginActivity.EXTRA_SOURCE, ms.getKey());
+            act.startActivity(i);
+            toast("登录完成后返回即可");
+        } catch (Throwable t) { toast("打不开内置浏览器"); }
     }
 
     /** 网易云「加入歌单」选择器（主界面） */
@@ -615,6 +789,11 @@ public class MusicTab implements Bus.Listener {
             runLogin(ms, qr, status, gen, alive);
         });
         host.addView(refresh);
+        TextView web = Ui.tv(act, "用内置浏览器打开官网登录", 13, Ui.blue(act), Typeface.BOLD);
+        web.setPadding(Ui.dp(act, 10), Ui.dp(act, 6), Ui.dp(act, 10), Ui.dp(act, 2));
+        web.setGravity(Gravity.CENTER);
+        web.setOnClickListener(v -> { alive[0] = false; openWebLogin(ms); });
+        host.addView(web);
         Dialog d = new Sheet.Builder(act).setTitle("扫码登录").setView(host)
                 .setNegativeButton("取消", null).show();
         d.setOnDismissListener(dl -> alive[0] = false);
@@ -898,11 +1077,13 @@ public class MusicTab implements Bus.Listener {
                         for (int i = 0; i < lineViews.size(); i++) {
                             TextView v = lineViews.get(i);
                             if (i == idx) {
-                                v.setTextColor(Ui.blue(act));
+                                int hc = MusicPrefs.getLyricHiColor();
+                                v.setTextColor(hc != 0 ? hc : Ui.blue(act));
                                 v.setTypeface(Typeface.DEFAULT_BOLD, Typeface.BOLD);
                                 v.setTextSize(16);
                             } else {
-                                v.setTextColor(Ui.ink2(act));
+                                int bc = MusicPrefs.getLyricColor();
+                                v.setTextColor(bc != 0 ? bc : Ui.ink2(act));
                                 v.setTypeface(Typeface.DEFAULT);
                                 v.setTextSize(14);
                             }

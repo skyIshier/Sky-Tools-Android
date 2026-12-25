@@ -513,6 +513,9 @@ object NeteaseSource : SourceApi {
         )
     }
 
+    /** 歌曲里是否带了歌手 id（老接口没有） */
+    fun hasArtistIds(t: Track): Boolean = t.artistIds.any { it.toLongOrNull() != null }
+
     /** 按名字找歌手 ID（歌曲没带歌手 ID 时兜底） */
     fun findArtist(name: String): Long {
         if (name.isBlank()) return 0L

@@ -235,17 +235,28 @@ object QqSource : SourceApi {
         val name = clean(song.optString("songname").ifEmpty { song.optString("title").ifEmpty { song.optString("name") } })
         if (name.isBlank()) return null
         val artists = ArrayList<String>()
+        val artistIds = ArrayList<String>()
         song.optJSONArray("singer")?.let { arr ->
-            for (i in 0 until arr.length()) arr.optJSONObject(i)?.optString("name")?.takeIf { it.isNotBlank() }?.let { artists += clean(it) }
+            for (i in 0 until arr.length()) {
+                val a = arr.optJSONObject(i) ?: continue
+                a.optString("name").takeIf { it.isNotBlank() }?.let { artists += clean(it) }
+                a.optString("mid").takeIf { it.matches(Regex("[A-Za-z0-9]{1,64}")) }?.let { artistIds += it }
+            }
         }
         val pay = song.optJSONObject("pay")
+        val albumName = clean(song.optString("albumname").ifEmpty { song.optJSONObject("album")?.optString("name") ?: "" })
+        val albumIdOut = albumMid.ifEmpty { song.optJSONObject("album")?.optString("mid") ?: "" }
+        val coverUrl = song.optJSONObject("album")?.optString("mid")?.takeIf { it.isNotEmpty() }
+            ?.let { "https://y.gtimg.cn/music/photo_new/T002R300x300M000$it.jpg" }
+            ?: (if (albumMid.isEmpty()) "" else "https://y.gtimg.cn/music/photo_new/T002R300x300M000$albumMid.jpg")
         return Track(
             source = MusicSource.QQ, id = mid, name = name, artists = artists,
-            album = clean(song.optString("albumname").ifEmpty { song.optJSONObject("album")?.optString("name") ?: "" }),
-            albumId = albumMid,
-            coverUrl = if (albumMid.isEmpty()) "" else "https://y.gtimg.cn/music/photo_new/T002R300x300M000$albumMid.jpg",
+            album = albumName,
+            albumId = albumIdOut,
+            coverUrl = coverUrl,
             durationMs = song.optLong("interval", 0) * 1000,
             vip = pay != null && pay.optInt("payplay", 0) != 0,
+            artistIds = artistIds,
         )
     }
 
@@ -308,8 +319,85 @@ object QqSource : SourceApi {
         return out.distinctBy { it.id }
     }
 
+    // ------------------------------------------------------------- 歌手 / 专辑（公开接口，免登录）
+
+    class ArtistPage(val id: String, val name: String, val picUrl: String, val brief: String, val songs: List<Track>)
+
+    /** 歌曲里是否带了歌手 mid */
+    fun hasArtistMid(t: Track): Boolean = t.artistIds.any { it.matches(Regex("[A-Za-z0-9]{1,64}")) }
+
+    /** 按名字找歌手 mid（smartbox）：完全一样的优先，否则取第一个 */
+    fun findArtist(name: String): String {
+        if (name.isBlank()) return ""
+        val root = runCatching {
+            getJsonCompat("https://c.y.qq.com/splcloud/fcgi-bin/smartbox_new.fcg?format=json&key=" +
+                java.net.URLEncoder.encode(name.trim(), "UTF-8"), REFERER)
+        }.getOrNull() ?: return ""
+        val list = root.obj("data")?.obj("singer")?.let { it.optJSONArray("itemlist") } ?: return ""
+        for (i in 0 until list.length()) {
+            val o = list.optJSONObject(i) ?: continue
+            if (o.optString("name").equals(name.trim(), ignoreCase = true)) {
+                val mid = o.optString("mid")
+                if (mid.matches(Regex("[A-Za-z0-9]{1,64}"))) return mid
+            }
+        }
+        val first = list.optJSONObject(0)?.optString("mid") ?: ""
+        return if (first.matches(Regex("[A-Za-z0-9]{1,64}"))) first else ""
+    }
+
+    /** 歌手页：信息 + 热门 50 首 */
+    fun artistPage(mid: String): ArtistPage? {
+        if (!mid.matches(Regex("[A-Za-z0-9]{1,64}"))) return null
+        val detail = runCatching {
+            musicu("music.musichallSinger.SingerInfoInter", "GetSingerDetail", JSONObject().apply {
+                put("singer_mids", org.json.JSONArray().put(mid))
+                put("pic", 1); put("group_singer", 0); put("wiki_singer", 0); put("ex_singer", 1)
+            })
+        }.getOrNull()
+        val singer = detail?.let { it.optJSONArray("singer_list") }?.optJSONObject(0) ?: return null
+        val basic = singer.optJSONObject("basic_info") ?: return null
+        val ex = singer.optJSONObject("ex_info")
+        val songs = runCatching {
+            musicu("musichall.song_list_server", "GetSingerSongList", JSONObject().apply {
+                put("singerMid", mid); put("begin", 0); put("num", 50); put("order", 1)
+            })
+        }.getOrNull()
+        val hot = songs?.optJSONArray("songList")?.let { arr ->
+            (0 until arr.length()).mapNotNull { i ->
+                arr.optJSONObject(i)?.optJSONObject("songInfo")?.let { parseTrack(it) }
+            }
+        } ?: emptyList()
+        return ArtistPage(
+            id = mid,
+            name = basic.optString("name"),
+            picUrl = "https://y.gtimg.cn/music/photo_new/T001R300x300M000$mid.jpg",
+            brief = ex?.optString("desc").orEmpty().trim(),
+            songs = hot,
+        )
+    }
+
+    /** 专辑页：专辑的歌（id 为专辑 mid） */
+    fun albumPage(albumMid: String): ArtistPage? {
+        if (!albumMid.matches(Regex("[A-Za-z0-9]{1,64}"))) return null
+        val out = LinkedHashMap<String, Track>()
+        val list = runCatching {
+            musicu("music.musichallAlbum.AlbumSongList", "GetAlbumSongList", JSONObject().apply {
+                put("albumMid", albumMid); put("albumID", 0); put("begin", 0); put("num", 100); put("order", 2)
+            })
+        }.getOrNull() ?: return null
+        val arr = list.optJSONArray("songList") ?: return null
+        for (i in 0 until arr.length()) {
+            val o = arr.optJSONObject(i) ?: continue
+            val st = o.optJSONObject("songInfo") ?: continue
+            parseTrack(st)?.let { out[it.key] = it }
+        }
+        val cover = "https://y.gtimg.cn/music/photo_new/T002R300x300M000$albumMid.jpg"
+        return ArtistPage(albumMid, "专辑", cover, "", out.values.map { if (it.coverUrl.isEmpty()) it.copy(coverUrl = cover) else it })
+    }
+
     override fun playlistTracks(playlist: Playlist): List<Track> {
         return when {
+            playlist.id.startsWith("album:") -> albumPage(playlist.id.removePrefix("album:"))?.songs ?: emptyList()
             playlist.id.startsWith("chart:") -> {
                 val topId = playlist.id.removePrefix("chart:").toLongOrNull() ?: return emptyList()
                 runCatching {

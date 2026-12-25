@@ -96,6 +96,26 @@ object MusicPrefs {
         get() = sp.getInt("lyric_y", Int.MIN_VALUE)
         set(v) = sp.edit().putInt("lyric_y", v).apply()
 
+    /** 歌词主色（未高亮/已唱），0 = 跟随强调色 */
+    @JvmStatic var lyricColor: Int
+        get() = sp.getInt("lyric_color", 0)
+        set(v) = sp.edit().putInt("lyric_color", v).apply()
+
+    /** 歌词高亮色（扫光/当前句），0 = 跟随强调色 */
+    @JvmStatic var lyricHiColor: Int
+        get() = sp.getInt("lyric_hi_color", 0)
+        set(v) = sp.edit().putInt("lyric_hi_color", v).apply()
+
+    /** 动态效果：扫光/高亮动画速度倍率 0.5..2 */
+    @JvmStatic var lyricAnimSpeed: Float
+        get() = sp.getFloat("lyric_anim_speed", 1f)
+        set(v) = sp.edit().putFloat("lyric_anim_speed", v).apply()
+
+    /** 动态效果：是否开启逐字扫光（关 = 整句直接高亮） */
+    @JvmStatic var lyricAnimOn: Boolean
+        get() = sp.getBoolean("lyric_anim_on", true)
+        set(v) = sp.edit().putBoolean("lyric_anim_on", v).apply()
+
     @JvmStatic var nickname: String
         get() = sp.getString("nickname", "") ?: ""
         set(v) = sp.edit().putString("nickname", v).apply()

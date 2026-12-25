@@ -1346,6 +1346,8 @@ public class MainActivity extends Activity {
         ov.addView(Ui.vspace(this, 6));
         ov.addView(settingRow(R.drawable.ic_spark, "主悬浮球大小", Math.round(settings.ballSizeDp) + " dp", this::showSizeDialog));
         ov.addView(settingRow(R.drawable.ic_clock, "展开后自动收起", settings.autoCollapse ? settings.autoCollapseSec + " 秒" : "关闭（推荐）", this::showAutoCollapseDialog));
+        ov.addView(settingRow(R.drawable.ic_lyrics, "歌词颜色与动态效果",
+                lyricLookLabel(), this::showLyricLookDialog));
         ov.addView(settingRow(R.drawable.ic_trash, "清除全部本地数据", "备忘录、任务、快捷按钮与设置", this::confirmClearData));
         col.addView(ov);
         col.addView(Ui.vspace(this, 12));
@@ -1355,6 +1357,105 @@ public class MainActivity extends Activity {
         about.addView(Ui.tv(this, "纯本地运行，无 Root；每日任务需 Shizuku；Android 8.0+。", 12, Ui.ink2(this)));
         col.addView(about);
         return col;
+    }
+
+    private String lyricLookLabel() {
+        String anim = com.sky.companion.music.MusicPrefs.getLyricAnimOn()
+                ? "扫光 " + Math.round(com.sky.companion.music.MusicPrefs.getLyricAnimSpeed() * 10) / 10f + "x"
+                : "关闭扫光";
+        int c = com.sky.companion.music.MusicPrefs.getLyricColor();
+        int h = com.sky.companion.music.MusicPrefs.getLyricHiColor();
+        String cs = c == 0 ? "默认" : colorHexName(c);
+        String hs = h == 0 ? "强调色" : colorHexName(h);
+        return "文字 " + cs + " · 高亮 " + hs + " · " + anim;
+    }
+
+    private String colorHexName(int color) {
+        switch (color) {
+            case 0xFFC9D3E4: return "月白";
+            case 0xFFFFFFFF: return "纯白";
+            case 0xFFE8A33D: return "金黄";
+            case 0xFFFF6B81: return "樱粉";
+            case 0xFF7CE7FF: return "冰蓝";
+            case 0xFF9BE2A0: return "青绿";
+            case 0xFFB48CFF: return "薰衣草";
+            default: return "#" + Integer.toHexString(color & 0xFFFFFF).toUpperCase();
+        }
+    }
+
+    /** 供 MusicTab 顶部的「歌词外观与动态」按钮调用 */
+    public void showLyricLook() { showLyricLookDialog(); }
+
+    private void showLyricLookDialog() {
+        final int[] colors = {0, 0xFFFFFFFF, 0xFFC9D3E4, 0xFFFF6B81, 0xFFFFC857, 0xFF7CE7FF, 0xFF9BE2A0, 0xFFB48CFF};
+        final String[] baseNames = {"跟随强调色", "纯白", "月白", "樱粉", "金黄", "冰蓝", "青绿", "薰衣草"};
+        final int[] hiColors = {0, 0xFFFF6B81, 0xFFFFC857, 0xFF7CE7FF, 0xFF9BE2A0, 0xFFB48CFF, 0xFFFFFFFF};
+        final String[] hiNames = {"跟随强调色", "樱粉", "金黄", "冰蓝", "青绿", "薰衣草", "纯白"};
+        LinearLayout box = Ui.col(this);
+        box.addView(Ui.tv(this, "歌词文字颜色", 12, Ui.ink2(this)));
+        LinearLayout baseRow = Ui.row(this);
+        baseRow.setPadding(0, Ui.dp(this, 4), 0, Ui.dp(this, 8));
+        for (int i = 0; i < colors.length; i++) {
+            final int color = colors[i];
+            TextView sw = Ui.tv(this, i == 0 ? "A" : "●", 13, color == 0 ? Ui.ink(this) : Color.WHITE, Typeface.BOLD);
+            sw.setGravity(Gravity.CENTER);
+            sw.setBackground(Ui.roundStroke(this, color == 0 ? Ui.surface2(this) : color, Ui.divider(this), 10));
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, Ui.dp(this, 30), 1);
+            lp.setMargins(Ui.dp(this, 2), 0, Ui.dp(this, 2), 0);
+            sw.setOnClickListener(v -> {
+                com.sky.companion.music.MusicPrefs.setLyricColor(color);
+                Toast.makeText(this, "歌词文字颜色已设为" + (color == 0 ? "跟随强调色" : colorHexName(color)), Toast.LENGTH_SHORT).show();
+            });
+            baseRow.addView(sw, lp);
+            if (i == 3 || i == 7) { box.addView(baseRow); baseRow = Ui.row(this); baseRow.setPadding(0, 0, 0, Ui.dp(this, 8)); }
+        }
+        box.addView(baseRow);
+        box.addView(Ui.tv(this, "歌词高亮 / 扫光颜色", 12, Ui.ink2(this)));
+        LinearLayout hiRow = Ui.row(this);
+        hiRow.setPadding(0, Ui.dp(this, 4), 0, Ui.dp(this, 8));
+        for (int i = 0; i < hiColors.length; i++) {
+            final int color = hiColors[i];
+            TextView sw = Ui.tv(this, i == 0 ? "A" : "●", 13, color == 0 ? Ui.ink(this) : Color.WHITE, Typeface.BOLD);
+            sw.setGravity(Gravity.CENTER);
+            sw.setBackground(Ui.roundStroke(this, color == 0 ? Ui.surface2(this) : color, Ui.divider(this), 10));
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, Ui.dp(this, 30), 1);
+            lp.setMargins(Ui.dp(this, 2), 0, Ui.dp(this, 2), 0);
+            sw.setOnClickListener(v -> {
+                com.sky.companion.music.MusicPrefs.setLyricHiColor(color);
+                Toast.makeText(this, "歌词高亮色已设为" + (color == 0 ? "跟随强调色" : colorHexName(color)), Toast.LENGTH_SHORT).show();
+            });
+            hiRow.addView(sw, lp);
+            if (i == 3) { box.addView(hiRow); hiRow = Ui.row(this); hiRow.setPadding(0, 0, 0, Ui.dp(this, 8)); }
+        }
+        box.addView(hiRow);
+        box.addView(Ui.tv(this, "动态效果（逐字扫光）", 12, Ui.ink2(this)));
+        LinearLayout animRow = Ui.row(this);
+        animRow.setPadding(0, Ui.dp(this, 4), 0, Ui.dp(this, 8));
+        String[] speeds = {"关闭", "0.5x", "1x", "1.5x", "2x"};
+        final float[] svals = {0f, 0.5f, 1f, 1.5f, 2f};
+        for (int i = 0; i < speeds.length; i++) {
+            final int idx2 = i;
+            TextView b = Ui.tv(this, speeds[i], 12, Ui.ink(this), Typeface.BOLD);
+            b.setGravity(Gravity.CENTER);
+            b.setPadding(Ui.dp(this, 8), Ui.dp(this, 6), Ui.dp(this, 8), Ui.dp(this, 6));
+            b.setBackground(Ui.pressable(this, Ui.round(this, Ui.surface2(this), 10), 10));
+            b.setOnClickListener(v -> {
+                if (idx2 == 0) {
+                    com.sky.companion.music.MusicPrefs.setLyricAnimOn(false);
+                    Toast.makeText(this, "已关闭扫光", Toast.LENGTH_SHORT).show();
+                } else {
+                    com.sky.companion.music.MusicPrefs.setLyricAnimOn(true);
+                    com.sky.companion.music.MusicPrefs.setLyricAnimSpeed(svals[idx2]);
+                    Toast.makeText(this, "扫光速度 " + speeds[idx2], Toast.LENGTH_SHORT).show();
+                }
+            });
+            animRow.addView(b, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1));
+        }
+        box.addView(animRow);
+        box.addView(Ui.tv(this, "设置后立即生效（悬浮窗歌词条 / 歌词浮窗 / 主界面歌词）", 11, Ui.ink2(this)));
+        dialog().setTitle("歌词外观与动态效果").setView(box)
+                .setPositiveButton("完成", (d, w) -> { buildRoot(); notifyAppearanceChanged(); })
+                .show();
     }
 
     private String themeLabel(int m) { return m == 1 ? "浅色" : (m == 2 ? "深色" : "跟随系统"); }

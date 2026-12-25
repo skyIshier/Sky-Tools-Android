@@ -117,8 +117,8 @@ object Http {
     private fun open(url: String, cookie: String?, method: String = "GET", output: Boolean = false): HttpURLConnection {
         val conn = URL(url).openConnection() as HttpURLConnection
         conn.instanceFollowRedirects = false
-        conn.connectTimeout = 8000
-        conn.readTimeout = 15000
+        conn.connectTimeout = 6000
+        conn.readTimeout = 10000
         if (output) conn.doOutput = true
         conn.requestMethod = method
         conn.setRequestProperty("User-Agent", UA)
