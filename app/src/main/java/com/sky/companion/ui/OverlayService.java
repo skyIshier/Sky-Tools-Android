@@ -2781,7 +2781,7 @@ public class OverlayService extends Service {
             hideMusicLyricBar();
             toast("歌词条已关闭");
         } else if (showMusicLyricBar()) {
-            toast("字幕已开启 · 点歌词可调字号/锁定");
+            toast("歌词条已开启 · 点歌词可调字号/颜色/锁定");
         }
     }
 
@@ -2810,6 +2810,8 @@ public class OverlayService extends Service {
             com.sky.companion.music.MusicPrefs.setLyricSizeSp(Math.min(42f, com.sky.companion.music.MusicPrefs.getLyricSizeSp() + 2f));
             text.applySize();
         }));
+        controls.addView(Ui.hspace(this, 6));
+        controls.addView(barChip("颜色", v -> showLyricColorPrompt()));
         controls.addView(Ui.hspace(this, 6));
         controls.addView(barChip("锁定", v -> {
             com.sky.companion.music.MusicPrefs.setLyricLocked(true);
@@ -2863,7 +2865,7 @@ public class OverlayService extends Service {
             hideMusicLyricWindow();
             toast("歌词浮窗已关闭");
         } else if (showMusicLyricWindow()) {
-            toast("浮窗默认透明 · 点歌词出控制，拖动移动，拖左下角◢缩放");
+            toast("浮窗默认透明 · 点歌词出控制，拖动移动，拖右下角◢缩放");
         }
     }
 
@@ -2893,6 +2895,8 @@ public class OverlayService extends Service {
             rebuildMusicWindowContent();
         }));
         head.addView(Ui.hspace(this, 6));
+        head.addView(winChip("颜色", v -> showLyricColorPrompt()));
+        head.addView(Ui.hspace(this, 6));
         head.addView(winChip("锁定", v -> {
             com.sky.companion.music.MusicPrefs.setLyricLocked(true);
             applyMusicWinLock();
@@ -2905,9 +2909,12 @@ public class OverlayService extends Service {
 
         musicWinScroll = new ScrollView(this);
         musicWinScroll.setVerticalScrollBarEnabled(false);
+        musicWinScroll.setFillViewport(true);
         musicWinList = Ui.col(this);
-        musicWinList.setPadding(0, Ui.dp(this, 6), 0, Ui.dp(this, 6));
-        musicWinScroll.addView(musicWinList);
+        musicWinList.setGravity(Gravity.CENTER);
+        musicWinList.setPadding(0, Ui.dp(this, 4), 0, Ui.dp(this, 4));
+        musicWinScroll.addView(musicWinList, new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
         host.addView(musicWinScroll, new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f));
 
@@ -2915,8 +2922,8 @@ public class OverlayService extends Service {
         int sh0 = getResources().getDisplayMetrics().heightPixels;
         int w0 = com.sky.companion.music.MusicPrefs.getLyricWinW();
         int h0 = com.sky.companion.music.MusicPrefs.getLyricWinH();
-        if (w0 <= 0 || h0 <= 0) { w0 = (int) (sw() * 0.86f); h0 = (int) (sh0 * 0.52f); }
         int[] mm0 = winMinSize();
+        if (w0 <= 0 || h0 <= 0) { w0 = Math.max(mm0[0], (int) (sw() * 0.80f)); h0 = mm0[1]; }
         w0 = Math.max(mm0[0], Math.min((int) (sw() * 0.99f), w0));
         h0 = Math.max(mm0[1], Math.min((int) (sh0 * 0.82f), h0));
         WindowManager.LayoutParams p = baseParams(w0, h0, false);
@@ -3033,8 +3040,10 @@ public class OverlayService extends Service {
         if (maxLineW <= 0) maxLineW = (int) (sw() * 0.5f);
         int pad = Ui.dp(this, 14) * 2 + Ui.dp(this, 6);
         int minW = Math.min((int) (sw() * 0.96f), Math.max((int) (sw() * 0.4f), maxLineW + pad));
+        minW = Math.max(minW, Math.min(Ui.dp(this, 250), (int) (sw() * 0.96f))); // 控制条放得下
         float lineH = pt.getTextSize() * 1.25f;
-        int minH = (int) (lineH * 2 + Ui.dp(this, 14) * 2 + Ui.dp(this, 16));
+        // 两句歌词 + 间距 + 上下内边距 + 控制条（点开时不挤走歌词）
+        int minH = (int) (lineH * 2 + Ui.dp(this, 20) + Ui.dp(this, 12) + Ui.dp(this, 36));
         minH = Math.max(minH, (int) (sh() * 0.16f));
         minH = Math.min(minH, (int) (sh() * 0.6f));
         return new int[]{minW, minH};
@@ -3088,8 +3097,8 @@ public class OverlayService extends Service {
     }
 
     private TextView winChip(String label, View.OnClickListener l) {
-        TextView tv = Ui.tv(this, label, 11, Color.WHITE, Typeface.BOLD);
-        tv.setPadding(Ui.dp(this, 8), Ui.dp(this, 3), Ui.dp(this, 8), Ui.dp(this, 3));
+        TextView tv = Ui.tv(this, label, 10.5f, Color.WHITE, Typeface.BOLD);
+        tv.setPadding(Ui.dp(this, 7), Ui.dp(this, 3), Ui.dp(this, 7), Ui.dp(this, 3));
         tv.setBackground(Ui.round(this, Ui.withAlpha(Color.WHITE, 0.14f), 9));
         tv.setOnClickListener(v -> { v.performHapticFeedback(android.view.HapticFeedbackConstants.VIRTUAL_KEY); l.onClick(v); });
         return tv;
@@ -3110,6 +3119,7 @@ public class OverlayService extends Service {
         musicWinCur = -1;
         musicWinFor = "";
         musicWinChrome = false;
+        com.sky.companion.music.MusicPrefs.setLyricLocked(false);
     }
 
     private void applyMusicWinLock() {
@@ -3123,7 +3133,7 @@ public class OverlayService extends Service {
         try { wm.updateViewLayout(musicWinRoot, p); } catch (Exception ignored) { }
     }
 
-    /** 按当前歌+歌词行数重建浮窗内容（歌切换 / 字号变化时调用） */
+    /** 重建浮窗歌词内容：只保留当前句 + 下一句（两句），颜色跟随自定义 */
     private void rebuildMusicWindowContent() {
         LinearLayout list = musicWinList;
         if (list == null) return;
@@ -3135,9 +3145,9 @@ public class OverlayService extends Service {
         if (musicWinTitle != null)
             musicWinTitle.setText(ct == null ? "歌词" : ct.getName() + " · " + (ct.getArtistText()));
         if (L == null || L.getLines().isEmpty()) {
-            TextView empty = Ui.tv(this, ct == null ? "先去播放一首歌吧" : "歌词加载中 / 暂无歌词", 12, 0xFFC9D3E4);
+            TextView empty = Ui.tv(this, ct == null ? "先去播放一首歌吧" : "歌词加载中 / 暂无歌词", 12, lyricBaseColor());
             empty.setShadowLayer(4, 2, 2, 0xCC000000);
-            empty.setGravity(Gravity.CENTER_HORIZONTAL);
+            empty.setGravity(Gravity.CENTER);
             list.addView(empty, new LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
             musicWinFor = (ct == null ? "" : ct.getKey()) + "|-1";
@@ -3145,49 +3155,161 @@ public class OverlayService extends Service {
         }
         float scale = Math.max(0.5f, Math.min(1.15f, com.sky.companion.music.MusicPrefs.getLyricSizeSp() / 22f));
         float baseSp = 13f * scale;
-        float transSp = 10f * scale;
-        for (com.sky.companion.music.lyrics.LyricLine ln : L.getLines()) {
-            TextView tv = Ui.tv(this, ln.getText(), baseSp, lyricBaseColor());
-            tv.setShadowLayer(4, 2, 2, 0xCC000000);
-            tv.setGravity(Gravity.CENTER_HORIZONTAL);
-            tv.setLineSpacing(Ui.dp(this, 4), 1f);
-            musicWinViews.add(tv);
-            list.addView(tv);
-            if (ln.getTranslation() != null && !ln.getTranslation().isEmpty()) {
-                TextView tr = Ui.tv(this, ln.getTranslation(), transSp, 0xFF8A93A8);
-                tr.setGravity(Gravity.CENTER_HORIZONTAL);
-                list.addView(tr);
-            }
-            list.addView(Ui.vspace(this, 8));
-        }
+        TextView cur = Ui.tv(this, "", baseSp * 1.15f, lyricHiColor(), Typeface.BOLD);
+        cur.setShadowLayer(4, 2, 2, 0xCC000000);
+        cur.setGravity(Gravity.CENTER_HORIZONTAL);
+        cur.setSingleLine(true);
+        TextView next = Ui.tv(this, "", baseSp, lyricBaseColor());
+        next.setShadowLayer(4, 2, 2, 0xCC000000);
+        next.setGravity(Gravity.CENTER_HORIZONTAL);
+        next.setSingleLine(true);
+        musicWinViews.add(cur);
+        musicWinViews.add(next);
+        list.addView(cur, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+        list.addView(Ui.vspace(this, 4));
+        list.addView(next, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
         musicWinFor = ct.getKey() + "|" + L.getLines().size();
+        updateMusicWindowHighlight();
+        ensureWinMinSize();
     }
 
+    /** 换歌/字号变化后，保证浮窗不小于当前歌词的最小尺寸（长句不截断、两句可见） */
+    private void ensureWinMinSize() {
+        if (musicWinParams == null || musicWinRoot == null) return;
+        int[] mm = winMinSize();
+        WindowManager.LayoutParams p = musicWinParams;
+        boolean changed = false;
+        if (p.width < mm[0]) {
+            if (p.x + p.width <= sw()) p.x = Math.max(0, p.x - (mm[0] - p.width));
+            p.width = Math.min(mm[0], (int) (sw() * 0.99f));
+            changed = true;
+        }
+        if (p.height < mm[1]) {
+            p.height = Math.min(mm[1], (int) (sh() * 0.82f));
+            changed = true;
+        }
+        if (changed) {
+            try { wm.updateViewLayout(musicWinRoot, p); } catch (Exception ignored) { }
+        }
+    }
+
+    /** 计算在可用宽度内完整显示一句歌词的字号（不截断，必要时缩小） */
+    private float fitWinTextSize(String text, float sp, float maxWidth) {
+        if (text == null || text.isEmpty() || maxWidth <= 0) return sp;
+        android.graphics.Paint pt = new android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG);
+        float px = sp * getResources().getDisplayMetrics().scaledDensity;
+        pt.setTextSize(px);
+        float w = pt.measureText(text);
+        if (w <= maxWidth) return sp;
+        return Math.max(sp * 0.5f, sp * maxWidth / w);
+    }
+
+    private float winUsableWidth() {
+        int w = musicWinParams != null ? musicWinParams.width : (int) (sw() * 0.86f);
+        return Math.max(60f, w - Ui.dp(this, 14) * 2 - Ui.dp(this, 4));
+    }
+
+    /** 刷新两句：当前句高亮，下一句预告 */
     private void updateMusicWindowHighlight() {
-        if (musicWinViews.isEmpty() || musicWinScroll == null) return;
+        if (musicWinScroll == null || musicWinViews.size() < 2) return;
         com.sky.companion.music.lyrics.Lyrics L = com.sky.companion.music.Bus.getLyrics();
         if (L == null || L.getLines().isEmpty()) return;
-        int idx = L.indexAt(com.sky.companion.music.Bus.livePosition());
+        int idx = Math.max(L.indexAt(com.sky.companion.music.Bus.livePosition()), 0);
+        if (idx >= L.getLines().size()) idx = L.getLines().size() - 1;
         if (idx == musicWinCur) return;
         musicWinCur = idx;
         float scale = Math.max(0.5f, Math.min(1.15f, com.sky.companion.music.MusicPrefs.getLyricSizeSp() / 22f));
-        for (int i2 = 0; i2 < musicWinViews.size(); i2++) {
-            TextView tv = musicWinViews.get(i2);
-            if (i2 == idx) {
-                tv.setTextColor(lyricHiColor());
-                tv.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
-                tv.setTextSize(13f * scale * 1.15f);
-            } else {
-                tv.setTextColor(lyricBaseColor());
-                tv.setTypeface(Typeface.DEFAULT);
-                tv.setTextSize(13f * scale);
+        float baseSp = 13f * scale;
+        TextView cur = musicWinViews.get(0);
+        TextView next = musicWinViews.get(1);
+        float usable = winUsableWidth();
+        String curText = L.getLines().get(idx).getText();
+        cur.setText(curText);
+        cur.setTextColor(lyricHiColor());
+        cur.setTypeface(Typeface.DEFAULT_BOLD, Typeface.BOLD);
+        cur.setTextSize(fitWinTextSize(curText, baseSp * 1.15f, usable));
+        if (idx + 1 < L.getLines().size()) {
+            String nextText = L.getLines().get(idx + 1).getText();
+            next.setVisibility(View.VISIBLE);
+            next.setText(nextText);
+            next.setTextColor(lyricBaseColor());
+            next.setTypeface(Typeface.DEFAULT, Typeface.NORMAL);
+            next.setTextSize(fitWinTextSize(nextText, baseSp, usable));
+        } else {
+            next.setVisibility(View.INVISIBLE);
+            next.setText("");
+        }
+    }
+
+    /** 歌词颜色选择：文字基色 + 高亮色，立即生效 */
+    private void showLyricColorPrompt() {
+        LinearLayout box = Ui.col(this);
+        final int[] baseColors = {0, 0xFFFFFFFF, 0xFFC9D3E4, 0xFFFF6B81, 0xFFFFC857, 0xFF7CE7FF, 0xFF9BE2A0, 0xFFB48CFF, 0xFFFF9F0A, 0xFFFF453A, 0xFF5AC8FA, 0xFF34C759};
+        final String[] baseNames = {"默认", "纯白", "月白", "樱粉", "金黄", "冰蓝", "青绿", "薰衣草", "橙", "红", "青", "薄荷"};
+        final int[] hiColors = {0, 0xFFFF6B81, 0xFFFFC857, 0xFF7CE7FF, 0xFF9BE2A0, 0xFFB48CFF, 0xFFFFFFFF, 0xFFFF9F0A, 0xFFFF453A, 0xFF5AC8FA};
+        final String[] hiNames = {"强调色", "樱粉", "金黄", "冰蓝", "青绿", "薰衣草", "纯白", "橙", "红", "青"};
+        final TextView status = Ui.tv(this, "", 11, Ui.ink2(this));
+        Runnable refreshStatus = () -> status.setText("文字：" + baseNames[findColorIndex(baseColors, com.sky.companion.music.MusicPrefs.getLyricColor())]
+                + " · 高亮：" + hiNames[findColorIndex(hiColors, com.sky.companion.music.MusicPrefs.getLyricHiColor())]);
+        refreshStatus.run();
+        box.addView(status);
+        box.addView(Ui.vspace(this, 4));
+        box.addView(Ui.tv(this, "歌词文字颜色", 11, Ui.ink2(this)));
+        box.addView(colorSwatchRow(baseColors, baseNames, true, () -> {
+            rebuildMusicWindowContent();
+            mLyricCur = -1;
+            updateMusicLyricsHighlight();
+            if (musicBarText != null) musicBarText.postInvalidateOnAnimation();
+            refreshStatus.run();
+        }));
+        box.addView(Ui.vspace(this, 6));
+        box.addView(Ui.tv(this, "歌词高亮 / 扫光颜色", 11, Ui.ink2(this)));
+        box.addView(colorSwatchRow(hiColors, hiNames, false, () -> {
+            rebuildMusicWindowContent();
+            mLyricCur = -1;
+            updateMusicLyricsHighlight();
+            if (musicBarText != null) musicBarText.postInvalidateOnAnimation();
+            refreshStatus.run();
+        }));
+        showPrompt("歌词颜色", box, "完成", null, null);
+    }
+
+    private int findColorIndex(int[] arr, int value) {
+        for (int i = 0; i < arr.length; i++) if (arr[i] == value) return i;
+        return 0;
+    }
+
+    /** 颜色网格：每行 6 个色块，多行自动换行 */
+    private LinearLayout colorSwatchRow(final int[] colors, final String[] names,
+                                        final boolean isBase, final Runnable after) {
+        LinearLayout grid = Ui.col(this);
+        LinearLayout row = null;
+        for (int i = 0; i < colors.length; i++) {
+            if (i % 6 == 0) {
+                row = Ui.row(this);
+                row.setPadding(0, Ui.dp(this, 3), 0, Ui.dp(this, 3));
+                grid.addView(row);
             }
+            final int color = colors[i];
+            final String label = names[i];
+            TextView sw = Ui.tv(this, color == 0 ? "A" : "●", 14,
+                    color == 0 ? Ui.ink(this) : Color.WHITE, Typeface.BOLD);
+            sw.setGravity(Gravity.CENTER);
+            sw.setBackground(Ui.roundStroke(this, color == 0 ? Ui.surface2(this) : color, Ui.divider(this), 10));
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, Ui.dp(this, 32), 1);
+            lp.setMargins(Ui.dp(this, 2), 0, Ui.dp(this, 2), 0);
+            sw.setOnClickListener(v -> {
+                v.performHapticFeedback(android.view.HapticFeedbackConstants.VIRTUAL_KEY);
+                if (isBase) com.sky.companion.music.MusicPrefs.setLyricColor(color);
+                else com.sky.companion.music.MusicPrefs.setLyricHiColor(color);
+                toast("已设为" + label);
+                after.run();
+            });
+            row.addView(sw, lp);
         }
-        if (idx >= 0 && idx < musicWinViews.size()) {
-            TextView tv = musicWinViews.get(idx);
-            int y = tv.getTop() - Math.max(0, (musicWinScroll.getHeight() - tv.getHeight()) / 2);
-            musicWinScroll.smoothScrollTo(0, Math.max(0, y));
-        }
+        return grid;
     }
 
     private void applyMusicBarLock() {
@@ -3273,11 +3395,12 @@ public class OverlayService extends Service {
         for (int i2 = 0; i2 < mLyricViews.size(); i2++) {
             TextView tv = mLyricViews.get(i2);
             if (i2 == idx) {
-                tv.setTextColor(Ui.blue(this));
+                tv.setTextColor(lyricHiColor());
                 tv.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
                 tv.setTextSize(14);
             } else {
-                tv.setTextColor(Ui.ink2(this));
+                int bc = com.sky.companion.music.MusicPrefs.getLyricColor();
+                tv.setTextColor(bc != 0 ? bc : Ui.ink2(this));
                 tv.setTypeface(Typeface.DEFAULT);
                 tv.setTextSize(13);
             }
@@ -3338,7 +3461,7 @@ public class OverlayService extends Service {
                 paint.setColor(lyricBaseColor());
                 canvas.drawText(t == null ? "SkyTools 音乐" : t.getName(), base, getPaddingTop() + size * 0.95f, paint);
                 dimPaint.setTextSize(unit * 0.6f);
-                dimPaint.setColor(0xFF9095A8);
+                dimPaint.setColor(Ui.withAlpha(lyricBaseColor(), 0.60f));
                 canvas.drawText("暂无歌词", base, getPaddingTop() + size * 1.05f + unit * 0.8f, dimPaint);
                 return;
             }
@@ -3378,14 +3501,14 @@ public class OverlayService extends Service {
             float ny = y + transSize * 1.5f;
             if (cur.getTranslation() != null && !cur.getTranslation().isEmpty()) {
                 dimPaint.setTextSize(transSize);
-                dimPaint.setColor(0xCC9095A8);
+                dimPaint.setColor(Ui.withAlpha(lyricBaseColor(), 0.72f));
                 canvas.drawText(cur.getTranslation(), base, ny, dimPaint);
                 ny += transSize * 1.4f;
             }
             if (next != null) {
                 float nextSize = unit * 0.75f;
                 dimPaint.setTextSize(nextSize);
-                dimPaint.setColor(0x809095A8);
+                dimPaint.setColor(Ui.withAlpha(lyricBaseColor(), 0.55f));
                 String nt = next.getText();
                 while (dimPaint.measureText(nt) > usable && nextSize > unit * 0.4f) {
                     nextSize *= 0.93f;

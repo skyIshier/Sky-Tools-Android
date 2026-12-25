@@ -2,7 +2,7 @@
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Min SDK](https://img.shields.io/badge/minSdk-26-green.svg)]()
-[![Version](https://img.shields.io/badge/version-1.21.0-orange.svg)]()
+[![Version](https://img.shields.io/badge/version-1.26.0-orange.svg)]()
 [![Platform](https://img.shields.io/badge/platform-Android%208.0%2B-blue.svg)]()
 
 SkyTools 是一款《光·遇》（Sky: Children of the Light）玩家的 Android 伴侣工具箱：
@@ -23,7 +23,18 @@ SkyTools 是一款《光·遇》（Sky: Children of the Light）玩家的 Androi
 - **身高测算**：屏幕识别二维码或手动粘贴二维码内容，自动解析身高号数与角色 ID；结果支持一键复制或生成分享截图
 - **二维码识别**：识别时自动隐藏全部悬浮窗，识别完成后恢复
 - **备忘录与任务**：本地轻量记录，自动保存
-- **外观**：浅色 / 深色 / 跟随系统，10 种强调色，自定义背景图与不透明度
+- **音乐播放（v1.26.0 新增）**：融合网易云 / QQ 音乐 / 酷狗三音源
+  - 一个搜索框同时搜三个平台，结果按音源分节；发现页聚合三源推荐与榜单
+  - 登录：扫码 / 手机号+密码（网易云）/ 粘贴 Cookie / 内置浏览器官网登录
+  - 播放：封面进度条、随机循环、音质切换、下一首预取、多源自动兜底
+  - 队列：下一首播放 / 加入队列 / 删除清空 / 歌单整单加入
+  - 歌词：逐字扫光歌词条 + 两句歌词浮窗（透明、可拖动、右下角缩放、字号/颜色可调）
+  - 长按歌曲可加入歌单、查看歌手、查看专辑
+  - VIP 歌曲统一标记；悬浮窗音乐页五视图（播放/歌词/发现/搜索/队列）
+- **断网丢包快捷开关**：本地 VPN 黑洞让全部流量丢包（不等同关数据开关），
+  主界面 / 悬浮窗 / 快捷浮球都能一键开或关，SkyTools 自身不受影响
+- **外观**：浅色 / 深色 / 跟随系统，10 种强调色，自定义背景图与不透明度，
+  歌词文字色与高亮色自定义、扫光动态开关与速度
 
 ## 系统要求
 

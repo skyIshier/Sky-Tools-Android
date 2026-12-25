@@ -448,7 +448,19 @@ object KugouSource : SourceApi {
         data.optJSONArray("info")?.let { arr ->
             for (i in 0 until arr.length()) arr.optJSONObject(i)?.let { o2 -> parseTrack(o2)?.let { out[it.key] = it } }
         }
-        return ArtistPage(albumId, "专辑", out.values.firstOrNull()?.coverUrl ?: "", "", out.values.toList())
+        var title = "专辑"
+        var cover = out.values.firstOrNull()?.coverUrl ?: ""
+        var brief = ""
+        runCatching {
+            val info = mobileGet("album/info?albumid=$albumId")
+            if (info != null) {
+                title = info.optString("albumname").ifEmpty { title }
+                val img = fixImage(info.optString("imgurl"))
+                if (img.isNotEmpty()) cover = img
+                brief = info.optString("intro").ifEmpty { info.optString("company") }
+            }
+        }
+        return ArtistPage(albumId, title, cover, brief, out.values.toList())
     }
 
     override fun playlistTracks(playlist: Playlist): List<Track> {

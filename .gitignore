@@ -13,3 +13,4 @@ local.properties
 .DS_Store
 # Local build output folder (APKs are published via GitHub Releases)
 输出/
+.kotlin/

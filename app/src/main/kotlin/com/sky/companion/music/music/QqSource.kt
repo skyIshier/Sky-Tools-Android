@@ -392,7 +392,20 @@ object QqSource : SourceApi {
             parseTrack(st)?.let { out[it.key] = it }
         }
         val cover = "https://y.gtimg.cn/music/photo_new/T002R300x300M000$albumMid.jpg"
-        return ArtistPage(albumMid, "专辑", cover, "", out.values.map { if (it.coverUrl.isEmpty()) it.copy(coverUrl = cover) else it })
+        // 专辑名/简介可选：拿不到就用「专辑」
+        var title = "专辑"
+        var brief = ""
+        runCatching {
+            val info = musicu("music.musichallAlbum.AlbumInfoServer", "GetAlbumDetail", JSONObject().apply {
+                put("albumMid", albumMid)
+            })
+            val base = info.optJSONObject("basicInfo")
+            if (base != null) {
+                title = base.optString("albumName").ifEmpty { title }
+                brief = base.optString("desc").ifEmpty { base.optString("company") }
+            }
+        }
+        return ArtistPage(albumMid, title, cover, brief, out.values.map { if (it.coverUrl.isEmpty()) it.copy(coverUrl = cover) else it })
     }
 
     override fun playlistTracks(playlist: Playlist): List<Track> {
