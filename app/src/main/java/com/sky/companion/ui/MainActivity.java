@@ -576,10 +576,12 @@ public class MainActivity extends Activity {
         col.addView(Ui.vspace(this, 6));
 
         LinearLayout wd = Ui.row(this);
-        for (String w : SkyData.WEEKDAYS) {
-            TextView t = Ui.tv(this, w, 11, Ui.ink2(this), Typeface.BOLD);
+        for (int wi = 0; wi < SkyData.WEEKDAYS.length; wi++) {
+            TextView t = Ui.tv(this, SkyData.WEEKDAYS[wi], 11, Ui.ink2(this), Typeface.BOLD);
             t.setGravity(Gravity.CENTER);
-            wd.addView(t, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1));
+            LinearLayout.LayoutParams wlp = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1);
+            wlp.setMargins(Ui.dp(this, 2), 0, Ui.dp(this, 2), 0);
+            wd.addView(t, wlp);
         }
         col.addView(wd);
 
@@ -592,40 +594,39 @@ public class MainActivity extends Activity {
         Calendar today = SkyData.chinaNow();
         if (calSelected == null) calSelected = (Calendar) today.clone();
         LinearLayout weekRow = null;
+        int cellH = Ui.dp(this, 54);
         for (int i = 0; i < firstDow + dim; i++) {
-            if (i % 7 == 0) { weekRow = Ui.row(this); col.addView(weekRow); }
+            if (i % 7 == 0) {
+                weekRow = Ui.row(this);
+                weekRow.setPadding(0, Ui.dp(this, 1), 0, Ui.dp(this, 1));
+                col.addView(weekRow);
+            }
+            int dnum = i - firstDow + 1;
+            if (dnum < 1 || dnum > dim) {
+                View empty = new View(this);
+                LinearLayout.LayoutParams elp = new LinearLayout.LayoutParams(0, cellH, 1);
+                elp.setMargins(Ui.dp(this, 2), 0, Ui.dp(this, 2), 0);
+                weekRow.addView(empty, elp);
+                continue;
+            }
             final Calendar day = Calendar.getInstance(SkyData.CN, Locale.CHINA);
             day.clear(); day.set(year, mon, 1);
-            int dnum = i - firstDow + 1;
-            if (dnum < 1 || dnum > dim) { weekRow.addView(new View(this), new LinearLayout.LayoutParams(0, Ui.dp(this, 60), 1)); continue; }
             day.set(Calendar.DAY_OF_MONTH, dnum);
             boolean isToday = day.get(Calendar.YEAR) == today.get(Calendar.YEAR) && day.get(Calendar.DAY_OF_YEAR) == today.get(Calendar.DAY_OF_YEAR);
             boolean isSel = calSelected != null && calSelected.get(Calendar.YEAR) == day.get(Calendar.YEAR)
                     && calSelected.get(Calendar.MONTH) == day.get(Calendar.MONTH)
                     && calSelected.get(Calendar.DAY_OF_MONTH) == day.get(Calendar.DAY_OF_MONTH);
-            LinearLayout cell = Ui.col(this);
-            cell.setGravity(Gravity.CENTER);
-            android.graphics.drawable.GradientDrawable bg = new android.graphics.drawable.GradientDrawable();
-            bg.setCornerRadius(Ui.dp(this, 12));
-            bg.setColor(isSel ? Ui.blue(this) : (isToday ? Ui.blueSoft(this) : Color.TRANSPARENT));
-            cell.setBackground(Ui.pressable(this, bg, 12));
-            cell.setOnTouchListener(Ui.pressTouch());
-            cell.addView(Ui.tv(this, String.valueOf(dnum), 13, isSel ? Color.WHITE : Ui.ink(this), isToday ? Typeface.BOLD : Typeface.NORMAL));
-            int indicator = dayEventIcon(day);
-            if (indicator != 0) {
-                ImageView iv = new ImageView(this);
-                iv.setImageResource(indicator);
-                int tint = isSel ? Color.WHITE : (SkyData.isSpecial(day) ? ("黑石".equals(SkyData.stoneType(day)) ? 0xFF64748B : 0xFFFF5A52) : Ui.orange(this));
-                iv.setImageTintList(android.content.res.ColorStateList.valueOf(tint));
-                LinearLayout.LayoutParams ilp = new LinearLayout.LayoutParams(Ui.dp(this, 12), Ui.dp(this, 12));
-                ilp.topMargin = Ui.dp(this, 2);
-                cell.addView(iv, ilp);
-            }
-            cell.setOnClickListener(v -> { v.performHapticFeedback(android.view.HapticFeedbackConstants.VIRTUAL_KEY); calSelected = (Calendar) day.clone(); selectTab("calendar"); });
-            weekRow.addView(cell, new LinearLayout.LayoutParams(0, Ui.dp(this, 60), 1));
+            View cell = CalendarKit.dayCell(this, day, isToday, isSel, v -> {
+                v.performHapticFeedback(android.view.HapticFeedbackConstants.VIRTUAL_KEY);
+                calSelected = (Calendar) day.clone();
+                selectTab("calendar");
+            });
+            LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(0, cellH, 1);
+            clp.setMargins(Ui.dp(this, 2), 0, Ui.dp(this, 2), 0);
+            weekRow.addView(cell, clp);
         }
-        col.addView(Ui.vspace(this, 4));
-        col.addView(legendRow());
+        col.addView(Ui.vspace(this, 8));
+        col.addView(CalendarKit.legend(this));
         col.addView(Ui.vspace(this, 10));
 
         Calendar sel = calSelected != null ? calSelected : today;
@@ -645,7 +646,25 @@ public class MainActivity extends Activity {
         String magic = SkyData.dailyMagic(sel);
         if (!magic.isEmpty()) dc.addView(detailRow("免费魔法", magic));
         List<String> evs = SkyData.eventsForDate(sel);
-        if (!evs.isEmpty()) dc.addView(detailRow("活动", join(evs, " · ")));
+        if (!evs.isEmpty()) {
+            LinearLayout evRow = Ui.row(this);
+            evRow.setPadding(0, Ui.dp(this, 4), 0, Ui.dp(this, 4));
+            TextView evk = Ui.tv(this, "活动", 11, Ui.ink2(this));
+            evk.setWidth(Ui.dp(this, 84));
+            evRow.addView(evk);
+            LinearLayout evList = Ui.col(this);
+            for (String ev : evs) {
+                int len = ev.length();
+                android.text.SpannableStringBuilder sb = new android.text.SpannableStringBuilder("● " + ev);
+                int color = ev.contains("烟花") ? CalendarKit.fireworks(this) : ev.contains("太空站") ? CalendarKit.space(this)
+                        : ev.contains("暴风眼") ? CalendarKit.weekly(this) : ev.contains("复刻到达") ? CalendarKit.arrive(this)
+                        : ev.contains("复刻离开") ? CalendarKit.leave(this) : Ui.ink2(this);
+                sb.setSpan(new android.text.style.ForegroundColorSpan(color), 0, 1, android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+                evList.addView(Ui.tv(this, sb, 11, Ui.ink(this)));
+            }
+            evRow.addView(evList, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1));
+            dc.addView(evRow);
+        }
         Calendar calNow = SkyData.chinaNow();
         if (SkyData.isSpecial(sel) && SkyData.dateKey(sel).equals(SkyData.dateKey(calNow))) {
             LinearLayout fr = Ui.row(this);
@@ -691,33 +710,6 @@ public class MainActivity extends Activity {
         return col;
     }
 
-    private int dayEventIcon(Calendar day) {
-        if (SkyData.isSpecial(day)) return "黑石".equals(SkyData.stoneType(day)) ? R.drawable.ic_storm : R.drawable.ic_fireworks;
-        List<String> evs = SkyData.eventsForDate(day);
-        if (!evs.isEmpty()) {
-            for (String e : evs) {
-                if (e.contains("复刻")) return R.drawable.ic_travel;
-                if (e.contains("烟花")) return R.drawable.ic_fireworks;
-                if (e.contains("太空站")) return R.drawable.ic_rocket;
-                if (e.contains("暴风眼")) return R.drawable.ic_storm;
-            }
-            return R.drawable.ic_spark;
-        }
-        return 0;
-    }
-
-    private LinearLayout legendRow() {
-        LinearLayout row = Ui.row(this);
-        int[][] legends = {{R.drawable.ic_storm, 0xFF64748B}, {R.drawable.ic_fireworks, 0xFFFF5A52}, {R.drawable.ic_travel, 0xFF059669}, {R.drawable.ic_rocket, 0xFF7C3AED}, {R.drawable.ic_spark, Ui.orange(this)}};
-        String[] names = {"黑石", "红石", "复刻", "太空站", "其他"};
-        for (int i = 0; i < legends.length; i++) {
-            row.addView(Icon.view(this, legends[i][0], 11, legends[i][1]));
-            row.addView(Ui.hspace(this, 2));
-            row.addView(Ui.tv(this, names[i], 10, Ui.ink2(this)));
-            if (i < legends.length - 1) row.addView(Ui.hspace(this, 8));
-        }
-        return row;
-    }
 
     private int eventIcon(String name) {
         if (name.contains("复刻")) return R.drawable.ic_travel;
