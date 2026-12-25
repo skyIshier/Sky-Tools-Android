@@ -128,6 +128,7 @@ public class OverlayService extends Service {
     private final java.util.List<TextView> musicWinViews = new java.util.ArrayList<>();
     private int musicWinCur = -1;
     private String musicWinFor = "";
+    private boolean musicWinChrome = false;
     private String musicQueueSig = "";
     private Runnable musicTick = null;
     private final java.util.concurrent.ExecutorService musicIo =
@@ -2185,7 +2186,89 @@ public class OverlayService extends Service {
             musicDiscoverTracks.clear();
             refreshMusicInner();
         });
+        row.setOnLongClickListener(v -> {
+            v.performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS);
+            showPlaylistActionMenu(p);
+            return true;
+        });
         host.addView(row);
+    }
+
+    /** 长按歌单：全部播放 / 加入队列 / 收藏（网易云） */
+    private void showPlaylistActionMenu(final com.sky.companion.music.music.Playlist p) {
+        LinearLayout box = Ui.col(this);
+        final boolean netease = p.getSource() == com.sky.companion.music.music.MusicSource.NETEASE;
+        java.util.List<String> items = new java.util.ArrayList<>();
+        items.add("全部播放");
+        items.add("加入队列（末尾）");
+        if (netease) items.add("收藏此歌单");
+        for (int i = 0; i < items.size(); i++) {
+            final int w = i;
+            LinearLayout row = Ui.row(this);
+            row.setPadding(Ui.dp(this, 6), Ui.dp(this, 8), Ui.dp(this, 6), Ui.dp(this, 8));
+            row.setBackground(Ui.pressable(this, Ui.round(this, Ui.surface2(this), 12), 12));
+            row.addView(Ui.tv(this, items.get(i), 13, Ui.ink(this), Typeface.BOLD),
+                    new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1));
+            row.setOnClickListener(v -> {
+                v.performHapticFeedback(android.view.HapticFeedbackConstants.VIRTUAL_KEY);
+                dismissPrompt();
+                if (w == 0 || w == 1) {
+                    toast("正在获取歌单…");
+                    final boolean playAll = w == 0;
+                    new Thread(() -> {
+                        java.util.List<com.sky.companion.music.music.Track> ts = new java.util.ArrayList<>();
+                        try { ts = com.sky.companion.music.music.Sources.api(p.getSource()).playlistTracks(p); }
+                        catch (Throwable ignored) { }
+                        final java.util.List<com.sky.companion.music.music.Track> list = ts;
+                        handler.post(() -> {
+                            if (list.isEmpty()) { toast("歌单加载失败"); return; }
+                            if (playAll) {
+                                musicDiscoverPlaylist = p;
+                                musicDiscoverMode = "list";
+                                musicDiscoverTracks.clear();
+                                musicDiscoverTracks.addAll(list);
+                                musicInnerTab = "discover";
+                                refreshMusicInner();
+                                playMusicList(list, 0);
+                            } else {
+                                for (com.sky.companion.music.music.Track t2 : list)
+                                    com.sky.companion.music.Bus.appendQueue(t2);
+                                toast("已把 " + list.size() + " 首加入队列末尾");
+                            }
+                        });
+                    }, "music-pl-act").start();
+                } else {
+                    if (!com.sky.companion.music.music.NeteaseSource.INSTANCE.getLoggedIn()) {
+                        toast("先在音乐页登录网易云");
+                        return;
+                    }
+                    toast("正在收藏…");
+                    new Thread(() -> {
+                        String msg;
+                        try {
+                            long pid = -1;
+                            try { pid = Long.parseLong(p.getId()); } catch (Exception ignored) { }
+                            if (pid <= 0) msg = "无效的歌单";
+                            else {
+                                com.sky.companion.music.music.NeteaseSource.INSTANCE.subscribePlaylist(pid, true);
+                                msg = "已收藏「" + p.getName() + "」";
+                            }
+                        } catch (Throwable tt) {
+                            msg = "收藏失败：" + (tt.getMessage() == null ? tt.getClass().getSimpleName() : tt.getMessage());
+                        }
+                        final String m = msg;
+                        handler.post(() -> toast(m));
+                    }, "music-sub-pl").start();
+                }
+            });
+            box.addView(row);
+            box.addView(Ui.vspace(this, 6));
+        }
+        TextView cancel = Ui.tv(this, "取消", 12, Ui.ink2(this), Typeface.BOLD);
+        cancel.setGravity(Gravity.CENTER);
+        cancel.setOnClickListener(v -> dismissPrompt());
+        box.addView(cancel);
+        showPrompt(p.getName(), box, null, null, null);
     }
 
     // ================================================================ 搜索视图
@@ -2312,7 +2395,10 @@ public class OverlayService extends Service {
                     PlayerService ps = PlayerService.getInstance();
                     if (ps != null) { ps.jumpTo(idx); updateMusicLive(); return; }
                 }
-                playMusicList(list, idx);
+                // 点一首只播一首；整组播用歌单的「全部」，排队用长按菜单
+                java.util.List<com.sky.companion.music.music.Track> one = new java.util.ArrayList<>();
+                one.add(t);
+                playMusicList(one, 0);
             });
             row.setOnLongClickListener(v -> {
                 v.performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS);
@@ -2330,6 +2416,7 @@ public class OverlayService extends Service {
                 {"ic_next", "下一首播放"},
                 {"ic_music", "加入队列（末尾）"},
                 {"ic_play", "立即播放"},
+                {"ic_lyrics", "加入歌单（网易云）"},
         };
         for (int i = 0; i < opts.length; i++) {
             final int w = i;
@@ -2337,7 +2424,8 @@ public class OverlayService extends Service {
             row.setPadding(Ui.dp(this, 6), Ui.dp(this, 8), Ui.dp(this, 6), Ui.dp(this, 8));
             row.setBackground(Ui.pressable(this, Ui.round(this, Ui.surface2(this), 12), 12));
             int iconRes = opts[i][0].equals("ic_next") ? R.drawable.ic_next
-                    : opts[i][0].equals("ic_music") ? R.drawable.ic_music : R.drawable.ic_play;
+                    : opts[i][0].equals("ic_music") ? R.drawable.ic_music
+                    : opts[i][0].equals("ic_lyrics") ? R.drawable.ic_lyrics : R.drawable.ic_play;
             row.addView(Icon.view(this, iconRes, 15, Ui.ink(this)));
             row.addView(Ui.hspace(this, 10));
             row.addView(Ui.tv(this, opts[i][1], 13, Ui.ink(this), Typeface.BOLD),
@@ -2352,10 +2440,12 @@ public class OverlayService extends Service {
                 } else if (w == 1) {
                     com.sky.companion.music.Bus.appendQueue(t);
                     toast("已加入队列末尾");
-                } else {
+                } else if (w == 2) {
                     java.util.List<com.sky.companion.music.music.Track> one = new java.util.ArrayList<>();
                     one.add(t);
                     playMusicList(one, 0);
+                } else {
+                    showAddToPlaylistPrompt(t);
                 }
             });
             box.addView(row);
@@ -2367,6 +2457,63 @@ public class OverlayService extends Service {
         cancel.setOnClickListener(v -> dismissPrompt());
         box.addView(cancel);
         showPrompt(t.getName(), box, null, null, null);
+    }
+
+    /** 网易云「加入歌单」选择器 */
+    private void showAddToPlaylistPrompt(final com.sky.companion.music.music.Track t) {
+        if (!com.sky.companion.music.music.NeteaseSource.INSTANCE.getLoggedIn()) {
+            toast("先在音乐页登录网易云");
+            return;
+        }
+        LinearLayout box = Ui.col(this);
+        box.addView(Ui.tv(this, "正在获取歌单…", 11, Ui.ink2(this)));
+        showPrompt("加入歌单 · " + t.getName(), box, null, null, null);
+        new Thread(() -> {
+            final java.util.List<com.sky.companion.music.music.Playlist> pls =
+                    com.sky.companion.music.music.NeteaseSource.INSTANCE.allUserPlaylists();
+            handler.post(() -> {
+                box.removeAllViews();
+                if (pls.isEmpty()) {
+                    box.addView(Ui.tv(this, "没有可用歌单", 11, Ui.ink2(this)));
+                    return;
+                }
+                for (final com.sky.companion.music.music.Playlist pl : pls) {
+                    LinearLayout row = Ui.row(this);
+                    row.setPadding(Ui.dp(this, 6), Ui.dp(this, 8), Ui.dp(this, 6), Ui.dp(this, 8));
+                    row.setBackground(Ui.pressable(this, Ui.round(this, Ui.surface2(this), 12), 12));
+                    TextView tv = Ui.tv(this, pl.getName() + " · " + pl.getCount() + " 首", 12, Ui.ink(this));
+                    tv.setSingleLine(true);
+                    row.addView(tv, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1));
+                    row.setOnClickListener(v -> {
+                        v.performHapticFeedback(android.view.HapticFeedbackConstants.VIRTUAL_KEY);
+                        dismissPrompt();
+                        toast("正在加入「" + pl.getName() + "」…");
+                        new Thread(() -> {
+                            String msg;
+                            try {
+                                long pid = -1;
+                                try { pid = Long.parseLong(pl.getId()); } catch (Exception ignored) { }
+                                if (pid <= 0) msg = "无效的歌单";
+                                else {
+                                    boolean added = com.sky.companion.music.music.NeteaseSource.INSTANCE.addToPlaylist(pid, t);
+                                    msg = added ? "已加入「" + pl.getName() + "」" : "这首歌已在歌单里";
+                                }
+                            } catch (Throwable tt) {
+                                msg = "加入失败：" + (tt.getMessage() == null ? tt.getClass().getSimpleName() : tt.getMessage());
+                            }
+                            final String m = msg;
+                            handler.post(() -> toast(m));
+                        }, "music-add-pl").start();
+                    });
+                    box.addView(row);
+                    box.addView(Ui.vspace(this, 6));
+                }
+                TextView cancel = Ui.tv(this, "取消", 12, Ui.ink2(this), Typeface.BOLD);
+                cancel.setGravity(Gravity.CENTER);
+                cancel.setOnClickListener(v -> dismissPrompt());
+                box.addView(cancel);
+            });
+        }, "music-list-pls").start();
     }
 
     private void playMusicList(java.util.List<com.sky.companion.music.music.Track> list, int idx) {
@@ -2585,7 +2732,7 @@ public class OverlayService extends Service {
             hideMusicLyricWindow();
             toast("歌词浮窗已关闭");
         } else if (showMusicLyricWindow()) {
-            toast("歌词浮窗已开启 · 拖动移动，点标题收起按钮");
+            toast("歌词浮窗已开启 · 默认透明，点歌词出背景和控制，拖动移动");
         }
     }
 
@@ -2596,15 +2743,17 @@ public class OverlayService extends Service {
         host.setOrientation(LinearLayout.VERTICAL);
         android.graphics.drawable.GradientDrawable bg = new android.graphics.drawable.GradientDrawable();
         bg.setCornerRadius(Ui.dp(this, 22));
-        bg.setColor(0xB8101216);
-        bg.setStroke(Ui.dp(this, 1), Ui.withAlpha(Color.WHITE, 0.08f));
+        bg.setColor(Color.TRANSPARENT); // 默认全透明，点一下出背景框+控制
         host.setBackground(bg);
         host.setPadding(Ui.dp(this, 14), Ui.dp(this, 10), Ui.dp(this, 14), Ui.dp(this, 10));
 
         LinearLayout head = Ui.row(this);
         musicWinTitle = Ui.tv(this, "歌词", 12, Color.WHITE, Typeface.BOLD);
         musicWinTitle.setSingleLine(true);
+        musicWinTitle.setShadowLayer(4, 2, 2, 0xCC000000);
         head.addView(musicWinTitle, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1));
+        head.addView(winChip("大小", v -> cycleWinSize()));
+        head.addView(Ui.hspace(this, 6));
         head.addView(winChip("A-", v -> {
             com.sky.companion.music.MusicPrefs.setLyricSizeSp(Math.max(13f, com.sky.companion.music.MusicPrefs.getLyricSizeSp() - 2f));
             rebuildMusicWindowContent();
@@ -2633,22 +2782,99 @@ public class OverlayService extends Service {
         host.addView(musicWinScroll, new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f));
 
-        int h = (int) (getResources().getDisplayMetrics().heightPixels * 0.52f);
-        WindowManager.LayoutParams p = baseParams((int) (sw() * 0.86f), h, false);
+        int k0 = com.sky.companion.music.MusicPrefs.getLyricWinScale();
+        float wf0 = k0 == 0 ? 0.72f : k0 == 1 ? 0.86f : 0.96f;
+        float hf0 = k0 == 0 ? 0.42f : k0 == 1 ? 0.52f : 0.62f;
+        int h = (int) (getResources().getDisplayMetrics().heightPixels * hf0);
+        WindowManager.LayoutParams p = baseParams((int) (sw() * wf0), h, false);
         p.flags |= WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL;
         p.x = com.sky.companion.music.MusicPrefs.getLyricWinX() != Integer.MIN_VALUE
                 ? com.sky.companion.music.MusicPrefs.getLyricWinX() : (int) (sw() * 0.07f);
         p.y = com.sky.companion.music.MusicPrefs.getLyricWinY() != Integer.MIN_VALUE
                 ? com.sky.companion.music.MusicPrefs.getLyricWinY() : (int) (getResources().getDisplayMetrics().heightPixels * 0.24f);
-        attachMusicBarDrag(host, p, null, head);
         try { wm.addView(host, p); } catch (Exception e) { return false; }
         musicWinView = host;
         musicWinParams = p;
         musicWinFor = "";
         musicWinCur = -1;
+        musicWinChrome = false;
+        // 拖拽/点击挂在歌词区域，标题行控制按钮保持可点
+        attachWinDrag(musicWinScroll, p);
+        applyWinChrome();
         rebuildMusicWindowContent();
         startMusicTick();
         return true;
+    }
+
+    /** 点击歌词区域：背景框 + 控制条 出现/消失 */
+    private void toggleWinChrome() {
+        musicWinChrome = !musicWinChrome;
+        applyWinChrome();
+    }
+
+    private void applyWinChrome() {
+        if (musicWinView == null) return;
+        LinearLayout host = (LinearLayout) musicWinView;
+        android.graphics.drawable.GradientDrawable bg = (android.graphics.drawable.GradientDrawable) host.getBackground();
+        if (musicWinChrome) {
+            bg.setColor(0xB8101216);
+            bg.setStroke(Ui.dp(this, 1), Ui.withAlpha(Color.WHITE, 0.08f));
+        } else {
+            bg.setColor(Color.TRANSPARENT);
+            bg.setStroke(0, Color.TRANSPARENT);
+        }
+        View head = host.getChildAt(0);
+        head.setVisibility(musicWinChrome ? View.VISIBLE : View.GONE);
+    }
+
+    /** 浮窗大小三档循环 S / M / L */
+    private void cycleWinSize() {
+        int k = (com.sky.companion.music.MusicPrefs.getLyricWinScale() + 1) % 3;
+        com.sky.companion.music.MusicPrefs.setLyricWinScale(k);
+        float wf = k == 0 ? 0.72f : k == 1 ? 0.86f : 0.96f;
+        float hf = k == 0 ? 0.42f : k == 1 ? 0.52f : 0.62f;
+        if (musicWinParams != null && musicWinView != null) {
+            musicWinParams.width = (int) (sw() * wf);
+            musicWinParams.height = (int) (getResources().getDisplayMetrics().heightPixels * hf);
+            try { wm.updateViewLayout(musicWinView, musicWinParams); } catch (Exception ignored) { }
+        }
+        toast("浮窗大小：" + (k == 0 ? "小" : k == 1 ? "中" : "大"));
+    }
+
+    /** 浮窗拖动（存独立位置）；无移动的抬起 = 切换透明/背景 */
+    private void attachWinDrag(final View view, final WindowManager.LayoutParams p) {
+        int slop = android.view.ViewConfiguration.get(this).getScaledTouchSlop();
+        final float[] downX = {0f}, downY = {0f};
+        final int[] startX = {0}, startY = {0};
+        final boolean[] moved = {false};
+        view.setOnTouchListener((v, e) -> {
+            switch (e.getActionMasked()) {
+                case MotionEvent.ACTION_DOWN:
+                    downX[0] = e.getRawX(); downY[0] = e.getRawY();
+                    startX[0] = p.x; startY[0] = p.y; moved[0] = false;
+                    return true;
+                case MotionEvent.ACTION_MOVE: {
+                    float dx = e.getRawX() - downX[0], dy = e.getRawY() - downY[0];
+                    if (!moved[0] && (Math.abs(dx) > slop || Math.abs(dy) > slop)) moved[0] = true;
+                    if (moved[0]) {
+                        p.x = startX[0] + (int) dx;
+                        p.y = Math.max(0, startY[0] + (int) dy);
+                        try { wm.updateViewLayout(musicWinView, p); } catch (Exception ignored) { }
+                    }
+                    return true;
+                }
+                case MotionEvent.ACTION_UP:
+                    if (moved[0]) {
+                        com.sky.companion.music.MusicPrefs.setLyricWinX(p.x);
+                        com.sky.companion.music.MusicPrefs.setLyricWinY(p.y);
+                    } else {
+                        toggleWinChrome();
+                    }
+                    return true;
+                default:
+                    return false;
+            }
+        });
     }
 
     private TextView winChip(String label, View.OnClickListener l) {
@@ -2671,6 +2897,7 @@ public class OverlayService extends Service {
         musicWinViews.clear();
         musicWinCur = -1;
         musicWinFor = "";
+        musicWinChrome = false;
     }
 
     private void applyMusicWinLock() {
@@ -2696,7 +2923,8 @@ public class OverlayService extends Service {
         if (musicWinTitle != null)
             musicWinTitle.setText(ct == null ? "歌词" : ct.getName() + " · " + (ct.getArtistText()));
         if (L == null || L.getLines().isEmpty()) {
-            TextView empty = Ui.tv(this, ct == null ? "先去播放一首歌吧" : "歌词加载中 / 暂无歌词", 12, 0xFF9095A8);
+            TextView empty = Ui.tv(this, ct == null ? "先去播放一首歌吧" : "歌词加载中 / 暂无歌词", 12, 0xFFC9D3E4);
+            empty.setShadowLayer(4, 2, 2, 0xCC000000);
             empty.setGravity(Gravity.CENTER_HORIZONTAL);
             list.addView(empty, new LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
@@ -2708,6 +2936,7 @@ public class OverlayService extends Service {
         float transSp = 10f * scale;
         for (com.sky.companion.music.lyrics.LyricLine ln : L.getLines()) {
             TextView tv = Ui.tv(this, ln.getText(), baseSp, 0xFFC9D3E4);
+            tv.setShadowLayer(4, 2, 2, 0xCC000000);
             tv.setGravity(Gravity.CENTER_HORIZONTAL);
             tv.setLineSpacing(Ui.dp(this, 4), 1f);
             musicWinViews.add(tv);

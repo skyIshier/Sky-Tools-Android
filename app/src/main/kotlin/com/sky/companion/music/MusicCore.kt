@@ -75,6 +75,11 @@ object MusicPrefs {
         get() = sp.getInt("lyric_x", Int.MIN_VALUE)
         set(v) = sp.edit().putInt("lyric_x", v).apply()
 
+    /** 歌词浮窗大小档位 0=S 1=M 2=L */
+    @JvmStatic var lyricWinScale: Int
+        get() = sp.getInt("lyric_win_scale", 1)
+        set(v) = sp.edit().putInt("lyric_win_scale", v).apply()
+
     @JvmStatic var lyricWinX: Int
         get() = sp.getInt("lyric_win_x", Int.MIN_VALUE)
         set(v) = sp.edit().putInt("lyric_win_x", v).apply()

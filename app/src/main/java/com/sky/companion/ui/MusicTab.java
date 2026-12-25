@@ -357,17 +357,72 @@ public class MusicTab implements Bus.Listener {
             bd.addView(Ui.tv(act, shortSource(t.getSource()), 9, Ui.ink2(act)));
             right.addView(bd);
             row.addView(right);
-            row.setOnClickListener(v -> playQueue(tracks, idx));
-            row.setOnLongClickListener(v -> {
-                PlayerService ps = PlayerService.getInstance();
-                if (ps != null) {
-                    ps.insertNext(t);
-                    return true;
-                }
-                return false;
-            });
+            row.setOnClickListener(v -> playQueue(java.util.Collections.singletonList(t), 0));
+            row.setOnLongClickListener(v -> { showTrackMenuSheet(t); return true; });
             host.addView(row);
         }
+    }
+
+    private void showTrackMenuSheet(final Track t) {
+        new Sheet.Builder(act).setTitle(t.getName())
+                .setItems(new String[]{"下一首播放", "加入队列（末尾）", "立即播放", "加入歌单（网易云）"}, (d, w) -> {
+                    PlayerService ps = PlayerService.getInstance();
+                    if (w == 0) {
+                        if (ps != null) { ps.insertNext(t); toast("已排到下一首"); }
+                        else toast("先播放一首歌再排队");
+                    } else if (w == 1) {
+                        Bus.appendQueue(t);
+                        toast("已加入队列末尾");
+                    } else if (w == 2) {
+                        playQueue(java.util.Collections.singletonList(t), 0);
+                    } else {
+                        showAddToPlaylistSheet(t);
+                    }
+                })
+                .setNegativeButton("取消", null).show();
+    }
+
+    /** 网易云「加入歌单」选择器（主界面） */
+    private void showAddToPlaylistSheet(final Track t) {
+        if (!NeteaseSource.INSTANCE.getLoggedIn()) { toast("先登录网易云"); return; }
+        LinearLayout host = Ui.col(act);
+        TextView status = Ui.tv(act, "正在获取歌单…", 12, Ui.ink2(act));
+        host.addView(status);
+        new Sheet.Builder(act).setTitle("加入歌单 · " + t.getName()).setView(host)
+                .setNegativeButton("关闭", null).show();
+        new Thread(() -> {
+            List<Playlist> pls = NeteaseSource.INSTANCE.allUserPlaylists();
+            handler.post(() -> {
+                status.setText(pls.isEmpty() ? "没有可用歌单" : "点歌单加入：");
+                for (Playlist pl : pls) {
+                    TextView row = Ui.tv(act, pl.getName() + " · " + pl.getCount() + " 首", 13, Ui.ink(act));
+                    row.setSingleLine(true);
+                    row.setPadding(Ui.dp(act, 10), Ui.dp(act, 8), Ui.dp(act, 10), Ui.dp(act, 8));
+                    row.setBackground(Ui.pressable(act, Ui.round(act, Ui.surface2(act), 12), 12));
+                    row.setOnClickListener(v -> {
+                        toast("正在加入「" + pl.getName() + "」…");
+                        new Thread(() -> {
+                            String msg;
+                            try {
+                                long pid = -1;
+                                try { pid = Long.parseLong(pl.getId()); } catch (Exception ignored) { }
+                                if (pid <= 0) msg = "无效的歌单";
+                                else {
+                                    boolean added = NeteaseSource.INSTANCE.addToPlaylist(pid, t);
+                                    msg = added ? "已加入「" + pl.getName() + "」" : "这首歌已在歌单里";
+                                }
+                            } catch (Throwable tt) {
+                                msg = "加入失败：" + (tt.getMessage() == null ? tt.getClass().getSimpleName() : tt.getMessage());
+                            }
+                            final String m = msg;
+                            handler.post(() -> toast(m));
+                        }, "music-add-pl").start();
+                    });
+                    host.addView(row);
+                    host.addView(Ui.vspace(act, 6));
+                }
+            });
+        }, "music-list-pls").start();
     }
 
     private void playQueue(List<Track> tracks, int index) {

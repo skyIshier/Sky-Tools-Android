@@ -416,6 +416,39 @@ object NeteaseSource : SourceApi {
         }.getOrDefault(emptyList())
     }
 
+    /** 全部歌单（自己创建 + 收藏的），用于「加入歌单」选择；"我喜欢的音乐"在第一位 */
+    fun allUserPlaylists(): List<Playlist> {
+        if (!loggedIn) return emptyList()
+        return runCatching {
+            val acc = getJson("https://music.163.com/api/nuser/account/get")
+            val uid = acc?.optJSONObject("profile")?.optLong("userId", 0) ?: 0
+            if (uid <= 0) return emptyList()
+            val o = getJson("https://music.163.com/api/user/playlist/?uid=$uid&limit=1000&offset=0") ?: return emptyList()
+            mutableListOf<Playlist>().also { out ->
+                o.optJSONArray("playlist")?.let { arr ->
+                    for (i in 0 until arr.length()) {
+                        val p = arr.optJSONObject(i) ?: continue
+                        if (p.optInt("specialType", 0) == 5) continue
+                        parsePlaylist(p)?.let { out += it }
+                    }
+                }
+            }
+        }.getOrDefault(emptyList())
+    }
+
+    /** 收藏（true）/ 取消收藏（false）歌单 */
+    fun subscribePlaylist(pid: Long, subscribe: Boolean): Boolean {
+        if (!loggedIn) throw SourceException("请先登录网易云")
+        val body = JSONObject().put("id", pid.toString()).put("t", if (subscribe) "1" else "2")
+            .put("csrf_token", csrf())
+        val res = Weapi.post("https://music.163.com/weapi/playlist/subscribe", body.toString(), cookieHeader())
+            ?.let { runCatching { JSONObject(it.body) }.getOrNull() } ?: throw SourceException("网易云没有响应，请重试")
+        return when (res.optInt("code", 0)) {
+            200 -> true
+            else -> throw SourceException(if (subscribe) "收藏失败（可能已收藏过）" else "取消收藏失败")
+        }
+    }
+
     fun addToPlaylist(pid: Long, track: Track): Boolean {
         if (!loggedIn) throw SourceException("请先登录网易云")
         val tid = track.id.toLongOrNull() ?: throw SourceException("无效的歌曲")
