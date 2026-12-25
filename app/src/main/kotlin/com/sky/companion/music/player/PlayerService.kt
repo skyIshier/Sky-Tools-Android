@@ -110,7 +110,9 @@ class PlayerService : Service() {
         when (intent?.action) {
             ACTION_PLAY_QUEUE -> Bus.pendingPlay?.let { (q, i) ->
                 Bus.pendingPlay = null
-                playQueue(q, i)
+                val append = Bus.pendingAppend
+                Bus.pendingAppend = false
+                if (append) appendAndPlay(q, i) else playQueue(q, i)
             }
             ACTION_PLAY_NEXT -> { /* 由 pendingNext 消费 */ }
             ACTION_TOGGLE -> playPause()
@@ -143,6 +145,39 @@ class PlayerService : Service() {
         Bus.queue = tracks
         Bus.index = index.coerceIn(0, tracks.size - 1)
         loadCurrent()
+    }
+
+    /**
+     * 追加列表到队列末尾再开始播放（不清空已有队列，也不清空「下一首播放」）。
+     * 如果这组歌已经在队列里，则直接跳到它，不重复添加。
+     */
+    fun appendAndPlay(tracks: List<Track>, index: Int) {
+        if (tracks.isEmpty()) return
+        val idx = index.coerceIn(0, tracks.size - 1)
+        val q = Bus.queue
+        if (q.isEmpty()) { playQueue(tracks, idx); return }
+        val found = indexOfSublist(q, tracks)
+        if (found >= 0) {
+            Bus.index = (found + idx).coerceIn(0, q.size - 1)
+            loadCurrent()
+            return
+        }
+        val start = q.size
+        val nq = q + tracks
+        Bus.queue = nq
+        Bus.index = (start + idx).coerceIn(0, nq.size - 1)
+        loadCurrent()
+    }
+
+    private fun indexOfSublist(q: List<Track>, sub: List<Track>): Int {
+        if (sub.isEmpty() || sub.size > q.size) return -1
+        outer@ for (i in 0..(q.size - sub.size)) {
+            for (j in sub.indices) {
+                if (q[i + j].key != sub[j].key) continue@outer
+            }
+            return i
+        }
+        return -1
     }
 
     /** 插入"下一首播放" */

@@ -228,10 +228,11 @@ public class MusicTab implements Bus.Listener {
         cr.addView(new View(act), new LinearLayout.LayoutParams(0, 1, 1));
         playBtn = Ui.col(act);
         playBtn.setGravity(Gravity.CENTER);
-        int pd = Ui.dp(act, 58);
+        int pd = Ui.dp(act, 52);
+        // 和上一首/下一首同一种圆形按钮，只是用强调色底 + 白色图标做主要操作区分
         playBtn.setBackground(Ui.pressable(act, Ui.round(act, Ui.blue(act), pd / 2), pd / 2));
         playBtn.setOnTouchListener(Ui.pressTouch());
-        playIcon = Icon.view(act, R.drawable.ic_play, 24, Color.WHITE);
+        playIcon = Icon.view(act, R.drawable.ic_play, 20, Color.WHITE);
         playBtn.addView(playIcon, new LinearLayout.LayoutParams(pd, pd));
         playBtn.setOnClickListener(v -> {
             v.performHapticFeedback(android.view.HapticFeedbackConstants.VIRTUAL_KEY);
@@ -601,7 +602,8 @@ public class MusicTab implements Bus.Listener {
 
     private void playQueue(List<Track> tracks, int index) {
         if (tracks.isEmpty()) return;
-        Bus.setPending(tracks, index);
+        // 追加到队列末尾再播放（不清空原有队列；同一组歌已在队列里就跳过去）
+        Bus.setPendingAppend(tracks, index);
         PlayerService.start(act, PlayerService.ACTION_PLAY_QUEUE);
     }
 
@@ -1193,10 +1195,10 @@ public class MusicTab implements Bus.Listener {
     private LinearLayout circleBtn(int iconRes, View.OnClickListener l) {
         LinearLayout b = new LinearLayout(act);
         b.setGravity(Gravity.CENTER);
-        int d = Ui.dp(act, 44);
+        int d = Ui.dp(act, 52);
         b.setBackground(Ui.pressable(act, Ui.round(act, Ui.surface2(act), d / 2), d / 2));
         b.setOnTouchListener(Ui.pressTouch());
-        b.addView(Icon.view(act, iconRes, 18, Ui.ink(act)), new LinearLayout.LayoutParams(d, d));
+        b.addView(Icon.view(act, iconRes, 20, Ui.ink(act)), new LinearLayout.LayoutParams(d, d));
         b.setOnClickListener(l);
         return b;
     }

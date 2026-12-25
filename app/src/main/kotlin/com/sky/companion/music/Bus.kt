@@ -62,8 +62,18 @@ object Bus {
         return true
     }
 
-    /** Java 桥：设置待播放队列（等价 pendingPlay = q to i） */
+    /** 这次 pendingPlay 是「追加到队列末尾并开始播放」还是「替换队列」 */
+    @JvmStatic @Volatile var pendingAppend: Boolean = false
+
+    /** Java 桥：设置待播放队列（替换当前队列） */
     @JvmStatic fun setPending(q: List<Track>, i: Int) {
+        pendingAppend = false
+        pendingPlay = q to i
+    }
+
+    /** Java 桥：设置待播放队列（追加到队列末尾再播放） */
+    @JvmStatic fun setPendingAppend(q: List<Track>, i: Int) {
+        pendingAppend = true
         pendingPlay = q to i
     }
 
