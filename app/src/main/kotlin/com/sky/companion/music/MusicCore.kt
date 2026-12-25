@@ -63,6 +63,22 @@ object MusicPrefs {
         get() = (sp.getString("search_history", "") ?: "")
             .split('\u0001').filter { it.isNotBlank() }
 
+    @JvmStatic var lyricSizeSp: Float
+        get() = sp.getFloat("lyric_size", 22f)
+        set(v) = sp.edit().putFloat("lyric_size", v).apply()
+
+    @JvmStatic var lyricLocked: Boolean
+        get() = sp.getBoolean("lyric_locked", false)
+        set(v) = sp.edit().putBoolean("lyric_locked", v).apply()
+
+    @JvmStatic var lyricX: Int
+        get() = sp.getInt("lyric_x", Int.MIN_VALUE)
+        set(v) = sp.edit().putInt("lyric_x", v).apply()
+
+    @JvmStatic var lyricY: Int
+        get() = sp.getInt("lyric_y", Int.MIN_VALUE)
+        set(v) = sp.edit().putInt("lyric_y", v).apply()
+
     @JvmStatic var nickname: String
         get() = sp.getString("nickname", "") ?: ""
         set(v) = sp.edit().putString("nickname", v).apply()
