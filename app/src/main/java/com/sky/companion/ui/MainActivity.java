@@ -10,6 +10,7 @@ import com.sky.companion.core.DailyTrigger;
 import com.sky.companion.core.WingsClient;
 import com.sky.companion.core.QrUtil;
 import com.sky.companion.core.HeightDecoder;
+import com.sky.companion.core.HeightShare;
 import com.sky.companion.shizuku.SkyShizukuKeySender;
 import android.app.Activity;
 import android.content.BroadcastReceiver;
@@ -1091,17 +1092,31 @@ public class MainActivity extends Activity {
     }
 
     private LinearLayout resultCard() {
+        final HeightDecoder.Result r = heightResult;
         LinearLayout rc = Ui.card(this, 16);
         rc.setBackground(Ui.round(this, Ui.blueSoft(this), 16));
         rc.addView(Ui.tv(this, "测量结果", 12, Ui.ink2(this), Typeface.BOLD));
-        rc.addView(Ui.tv(this, heightResult.current, 26, Ui.blue(this), Typeface.BOLD));
-        rc.addView(Ui.tv(this, "号数 " + heightResult.currentNum, 12, Ui.ink2(this)));
+        rc.addView(Ui.tv(this, r.current, 26, Ui.blue(this), Typeface.BOLD));
+        rc.addView(Ui.tv(this, "号数 " + r.currentNum, 12, Ui.ink2(this)));
         rc.addView(Ui.vspace(this, 8));
-        rc.addView(detailRow("最高", heightResult.max + "（号数 " + heightResult.maxNum + "）"));
-        rc.addView(detailRow("最低", heightResult.min + "（号数 " + heightResult.minNum + "）"));
-        if (heightResult.roleId != null) rc.addView(detailRow("角色 ID", heightResult.roleId));
-        rc.addView(detailRow("scale", String.valueOf(heightResult.scale)));
-        rc.addView(detailRow("height", String.valueOf(heightResult.height)));
+        rc.addView(detailRow("最高", r.max + "（号数 " + r.maxNum + "）"));
+        rc.addView(detailRow("最低", r.min + "（号数 " + r.minNum + "）"));
+        if (r.roleId != null) rc.addView(detailRow("角色 ID", r.roleId));
+        rc.addView(detailRow("scale", String.valueOf(r.scale)));
+        rc.addView(detailRow("height", String.valueOf(r.height)));
+        rc.addView(Ui.vspace(this, 10));
+        LinearLayout actions = Ui.row(this);
+        LinearLayout shareBtn = Ui.iconBtn(this, R.drawable.ic_share, "分享结果", true, v ->
+                HeightShare.saveAndShare(this, r, (ok, msg) ->
+                        Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()));
+        actions.addView(shareBtn, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1));
+        actions.addView(Ui.hspace(this, 8));
+        LinearLayout copyBtn = Ui.iconBtn(this, R.drawable.ic_copy, "复制结果", false, v -> {
+            if (HeightShare.copy(this, r)) Toast.makeText(this, "已复制测量结果", Toast.LENGTH_SHORT).show();
+            else Toast.makeText(this, "复制失败", Toast.LENGTH_SHORT).show();
+        });
+        actions.addView(copyBtn, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1));
+        rc.addView(actions);
         return rc;
     }
 

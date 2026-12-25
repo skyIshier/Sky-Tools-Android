@@ -2,7 +2,7 @@
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Min SDK](https://img.shields.io/badge/minSdk-26-green.svg)]()
-[![Version](https://img.shields.io/badge/version-1.19.0-orange.svg)]()
+[![Version](https://img.shields.io/badge/version-1.20.0-orange.svg)]()
 [![Platform](https://img.shields.io/badge/platform-Android%208.0%2B-blue.svg)]()
 
 SkyTools 是一款《光·遇》（Sky: Children of the Light）玩家的 Android 伴侣工具箱：
@@ -20,7 +20,7 @@ SkyTools 是一款《光·遇》（Sky: Children of the Light）玩家的 Androi
   - 主界面 / 悬浮窗全部使用 iOS 风格底部 Action Sheet 与弹性动效
 - **活动日历**：活动日、复刻、特殊事件（碎石 / 红石雨等），日期详情与倒计时
 - **光翼查询**：输入角色短 ID，按 Cloudflare 主线 → 国内备用 → 旧接口自动切换查询并缓存结果
-- **身高测算**：屏幕识别二维码或手动粘贴二维码内容，自动解析身高号数与角色 ID
+- **身高测算**：屏幕识别二维码或手动粘贴二维码内容，自动解析身高号数与角色 ID；结果支持一键复制或生成分享截图
 - **二维码识别**：识别时自动隐藏全部悬浮窗，识别完成后恢复
 - **备忘录与任务**：本地轻量记录，自动保存
 - **外观**：浅色 / 深色 / 跟随系统，10 种强调色，自定义背景图与不透明度
