@@ -72,6 +72,15 @@ public final class Prefs {
     }
 
     public static List<TaskItem> tasks(Context c) {
+        // Auto-clear tasks at midnight (Asia/Shanghai): a new day starts with a clean list,
+        // so the user doesn't have to wipe yesterday's items manually.
+        String today = dayKey();
+        String savedDay = sp(c).getString("tasks_day", "");
+        if (!savedDay.isEmpty() && !today.equals(savedDay)) {
+            sp(c).edit().putString("tasks_json", "[]").putString("tasks_day", today).apply();
+        } else if (savedDay.isEmpty()) {
+            sp(c).edit().putString("tasks_day", today).apply();
+        }
         List<TaskItem> out = new ArrayList<>();
         try {
             JSONArray arr = new JSONArray(sp(c).getString("tasks_json", "[]"));
@@ -84,7 +93,13 @@ public final class Prefs {
     public static void saveTasks(Context c, List<TaskItem> tasks) {
         JSONArray arr = new JSONArray();
         for (int i = 0; i < 4 && i < tasks.size(); i++) try { arr.put(tasks.get(i).toJson()); } catch (Exception ignored) {}
-        sp(c).edit().putString("tasks_json", arr.toString()).apply();
+        sp(c).edit().putString("tasks_json", arr.toString()).putString("tasks_day", dayKey()).apply();
+    }
+
+    /** Local China date key YYYY-MM-DD used for daily task reset. */
+    private static String dayKey() {
+        java.util.Calendar cal = java.util.Calendar.getInstance(java.util.TimeZone.getTimeZone("Asia/Shanghai"), java.util.Locale.CHINA);
+        return String.format(java.util.Locale.US, "%04d-%02d-%02d", cal.get(java.util.Calendar.YEAR), cal.get(java.util.Calendar.MONTH) + 1, cal.get(java.util.Calendar.DAY_OF_MONTH));
     }
 
     // ---------- Daily macro steps (retained for compatibility) ----------

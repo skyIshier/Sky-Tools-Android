@@ -75,6 +75,7 @@ public class MainActivity extends Activity {
     private TextView fallCountdownView;
     private long eventsNextBoundary = Long.MAX_VALUE;
     private String eventsDayKey = "";
+    private String lastTaskDay = "";
     private final rikka.shizuku.Shizuku.OnRequestPermissionResultListener shizukuPermListener =
             (requestCode, grantResult) -> {
                 if (grantResult == android.content.pm.PackageManager.PERMISSION_GRANTED) {
@@ -246,6 +247,7 @@ public class MainActivity extends Activity {
             item.addView(Ui.tv(this, t[1], 10, Ui.ink2(this), Typeface.BOLD));
             item.setOnClickListener(v -> {
                 v.performHapticFeedback(android.view.HapticFeedbackConstants.VIRTUAL_KEY);
+                if (key.equals(currentTab)) return; // tapping the active tab must not rebuild / jump to top
                 selectTab(key);
             });
             nav.addView(item, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1));
@@ -302,8 +304,9 @@ public class MainActivity extends Activity {
     private void selectTab(String tab) {
         int restoreY = -1;
         if (resetScrollToTop) { resetScrollToTop = false; savedScrollY = -1; }
+        else if (tab.equals(currentTab)) { restoreY = captureCurrentScrollY(); savedScrollY = -1; }
         else if (savedScrollY >= 0) { restoreY = savedScrollY; savedScrollY = -1; }
-        else if (tab.equals(currentTab)) restoreY = captureCurrentScrollY();
+        if (restoreY < 0 && tab.equals(currentTab)) restoreY = captureCurrentScrollY();
         currentTab = tab;
         updateNav();
         homeClock = null; homeDate = null;
@@ -466,6 +469,12 @@ public class MainActivity extends Activity {
         @Override public void run() {
             Calendar c = SkyData.chinaNow();
             long nowMs = c.getTimeInMillis();
+            String dayKey = SkyData.dateKey(c);
+            if (lastTaskDay.isEmpty()) lastTaskDay = dayKey;
+            else if (!dayKey.equals(lastTaskDay)) {
+                lastTaskDay = dayKey;
+                if ("tasks".equals(currentTab) || "home".equals(currentTab)) selectTab(currentTab);
+            }
             if (homeClock != null) homeClock.setText(SkyData.fmtTimeSec(c));
             if (homeDate != null) homeDate.setText("中国时间 · " + (c.get(Calendar.MONTH) + 1) + "月" + c.get(Calendar.DAY_OF_MONTH) + "日 星期" + SkyData.WEEKDAYS[c.get(Calendar.DAY_OF_WEEK) - 1] + " · Asia/Shanghai");
             if ("calendar".equals(currentTab) && (!SkyData.dateKey(c).equals(eventsDayKey)
@@ -840,6 +849,19 @@ public class MainActivity extends Activity {
             et.setHintTextColor(Ui.ink2(this));
             et.setBackground(null);
             et.setSingleLine(true);
+            et.setImeOptions(android.view.inputmethod.EditorInfo.IME_ACTION_DONE);
+            et.setOnEditorActionListener((v, actionId, event) -> {
+                int ime = actionId & android.view.inputmethod.EditorInfo.IME_MASK_ACTION;
+                if (ime == android.view.inputmethod.EditorInfo.IME_ACTION_DONE
+                        || ime == android.view.inputmethod.EditorInfo.IME_ACTION_GO) {
+                    android.view.inputmethod.InputMethodManager imm =
+                            (android.view.inputmethod.InputMethodManager) getSystemService(INPUT_METHOD_SERVICE);
+                    if (imm != null) imm.hideSoftInputFromWindow(et.getWindowToken(), 0);
+                    et.clearFocus();
+                    return true;
+                }
+                return false;
+            });
             et.addTextChangedListener(new android.text.TextWatcher() {
                 @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
                 @Override public void onTextChanged(CharSequence s, int start, int before, int count) {}

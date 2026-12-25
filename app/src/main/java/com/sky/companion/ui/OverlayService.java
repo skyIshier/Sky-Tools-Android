@@ -93,6 +93,7 @@ public class OverlayService extends Service {
     private TextView miniFallView;
     private boolean panelFocusable = false;
     private long eventsNextBoundary = Long.MAX_VALUE;
+    private String lastTaskDay = "";
     private String eventsDayKey = "";
     private String wingsStatusText = "";
     private boolean wingsLoading = false;
@@ -172,10 +173,7 @@ public class OverlayService extends Service {
                     syncQuickBalls();
                     if (expanded) rebuildPanelChrome();
                     applyMainBallVisibility();
-                    if (expanded) {
-                        updateLive();
-                        if (tab.equals("settings") || tab.equals("home")) refreshContent();
-                    }
+                    if (expanded) updateLive();
                 });
             }
         };
@@ -232,6 +230,7 @@ public class OverlayService extends Service {
     }
 
     @Override public void onDestroy() {
+        hideImeAndDropFocus();
         stopTick(); dismissPrompt(); removeCalibration();
         dismissMiniCard();
         hideQuickBalls();
@@ -267,8 +266,14 @@ public class OverlayService extends Service {
         return b.build();
     }
 
+    private String lastNotificationText = "";
+
     private void refreshNotificationText() {
         try {
+            boolean mainOn = settings != null && settings.mainBallEnabled && mainBallAllowed && !expanded;
+            String text = mainOn ? "悬浮窗运行中" : "快捷浮球独立运行中";
+            if (text.equals(lastNotificationText)) return; // unchanged → do not re-post the notification
+            lastNotificationText = text;
             NotificationManager nm = (NotificationManager) getSystemService(NOTIFICATION_SERVICE);
             nm.notify(NOTIFY_ID, buildNotification());
         } catch (Exception ignored) {}
@@ -314,7 +319,7 @@ public class OverlayService extends Service {
     // ================================================================ BALL
     private void showBall() {
         settings = Prefs.settings(this);
-        boolean want = settings.mainBallEnabled && mainBallAllowed;
+        boolean want = settings.mainBallEnabled && mainBallAllowed && !expanded;
         if (!want) {
             if (ballView != null) {
                 View b = ballView; ballView = null; ballCurSize = -1;
@@ -490,12 +495,12 @@ public class OverlayService extends Service {
         if (expanded) return;
         expanded = true;
         if (ballView != null) { try { wm.removeView(ballView); } catch (Exception ignored) {} ballView = null; }
+        ballCurSize = -1; ballSig = "";
         settings = Prefs.settings(this);
         lastAnimatedTab = null;
         panelView = buildPanel();
-        panelParams = baseParams(calcPanelWidth(), calcPanelHeight(), tabHasInput(tab));
-        panelFocusable = tabHasInput(tab);
-        if (panelFocusable) panelParams.softInputMode = WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE;
+        panelParams = baseParams(calcPanelWidth(), calcPanelHeight(), false);
+        panelFocusable = false;
         applyGlass(panelParams);
         applyPanelGeometry(false);
         try { wm.addView(panelView, panelParams); } catch (Exception ignored) {}
@@ -515,6 +520,7 @@ public class OverlayService extends Service {
         View old = panelView;
         panelView = null;
         expanded = false;
+        panelFocusable = false;
         if (autoCollapseRunnable != null) handler.removeCallbacks(autoCollapseRunnable);
         if (old != null) {
             old.animate().alpha(0f).scaleX(0.92f).scaleY(0.92f).translationY(Ui.dp(this, 10)).setDuration(150)
@@ -544,10 +550,8 @@ public class OverlayService extends Service {
                 if (!expanded) return;
                 updateLive();
                 tickCount++;
-                if (tickCount % 30 == 0 && !promptOpen && !calibrating
-                        && (tab.equals("home") || tab.equals("calendar"))) {
-                    refreshContentPreserveScroll();
-                }
+                // No periodic content rebuild here: it caused a visible flicker every 30s.
+                // Calendar gets rebuilt only when an event boundary/day changes (updateLive).
                 handler.postDelayed(this, 1000);
             }
         };
@@ -558,6 +562,10 @@ public class OverlayService extends Service {
     private View buildPanel() {
         FrameLayout windowRoot = new FrameLayout(this) {
             @Override public boolean dispatchTouchEvent(MotionEvent ev) {
+                if (ev.getActionMasked() == MotionEvent.ACTION_OUTSIDE) {
+                    if (panelFocusable) onInputFocusLost();
+                    return true;
+                }
                 resetAutoCollapse();
                 return super.dispatchTouchEvent(ev);
             }
@@ -742,16 +750,11 @@ public class OverlayService extends Service {
             try { wm.removeView(old); } catch (Exception ignored) {}
             panelView = buildPanel();
             panelParams.width = w; panelParams.height = h; panelParams.x = x; panelParams.y = y;
-            if (tabHasInput(tab)) {
-                panelParams.flags &= ~(WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE | WindowManager.LayoutParams.FLAG_ALT_FOCUSABLE_IM);
-                panelParams.softInputMode = WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE;
-                panelFocusable = true;
-            } else {
-                panelParams.flags |= WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE;
-                panelParams.flags &= ~WindowManager.LayoutParams.FLAG_ALT_FOCUSABLE_IM;
-                panelParams.softInputMode = WindowManager.LayoutParams.SOFT_INPUT_STATE_UNSPECIFIED;
-                panelFocusable = false;
-            }
+            // always return to the safe non-focusable state on a full rebuild
+            panelParams.flags |= WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE;
+            panelParams.flags &= ~(WindowManager.LayoutParams.FLAG_ALT_FOCUSABLE_IM | WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL);
+            panelParams.softInputMode = WindowManager.LayoutParams.SOFT_INPUT_STATE_UNSPECIFIED;
+            panelFocusable = false;
             try { wm.addView(panelView, panelParams); } catch (Exception ignored) {}
             panelView.setScaleX(0.92f); panelView.setScaleY(0.92f); panelView.setAlpha(0f);
             panelView.animate().scaleX(1f).scaleY(1f).alpha(1f).setDuration(230)
@@ -813,11 +816,21 @@ public class OverlayService extends Service {
         return "tasks".equals(t) || "wings".equals(t);
     }
 
-    /** Apply focusable / IME flags to the panel window (in place when already added). */
+    /** Apply focusable / IME flags to the panel window (in place when already added).
+     *  NOTE: while focusable we keep FLAG_NOT_TOUCH_MODAL so touches outside the panel
+     *  still reach the game underneath (otherwise the game becomes untouchable). */
     private void applyPanelInputMode(boolean focusable) {
         if (panelParams == null) return;
-        int mask = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE | WindowManager.LayoutParams.FLAG_ALT_FOCUSABLE_IM;
-        int want = focusable ? 0 : WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE;
+        int mask = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+                | WindowManager.LayoutParams.FLAG_ALT_FOCUSABLE_IM
+                | WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL
+                | WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH;
+        int want;
+        if (focusable) {
+            want = WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL | WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH;
+        } else {
+            want = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE;
+        }
         if (panelFocusable == focusable && (panelParams.flags & mask) == want) return;
         panelFocusable = focusable;
         panelParams.flags = (panelParams.flags & ~mask) | want;
@@ -827,24 +840,6 @@ public class OverlayService extends Service {
         if (panelView != null && expanded) {
             try { wm.updateViewLayout(panelView, panelParams); } catch (Exception ignored) {}
         }
-    }
-
-    /** Show the IME for an EditText inside the panel (window must be focusable first). */
-    private void focusInputAndShowIme(EditText et) {
-        if (et == null) return;
-        if (!panelFocusable) applyPanelInputMode(true);
-        et.setFocusable(true); et.setFocusableInTouchMode(true);
-        et.requestFocus();
-        try {
-            InputMethodManager imm = (InputMethodManager) getSystemService(INPUT_METHOD_SERVICE);
-            if (imm != null) imm.showSoftInput(et, InputMethodManager.SHOW_IMPLICIT);
-        } catch (Exception ignored) {}
-        et.postDelayed(() -> {
-            try {
-                InputMethodManager imm = (InputMethodManager) getSystemService(INPUT_METHOD_SERVICE);
-                if (imm != null && panelFocusable) imm.showSoftInput(et, InputMethodManager.SHOW_IMPLICIT);
-            } catch (Exception ignored) {}
-        }, 120);
     }
 
     /** Hide the IME and drop panel focus (used when leaving input tabs / collapsing). */
@@ -861,22 +856,50 @@ public class OverlayService extends Service {
         } catch (Exception ignored) {}
     }
 
+    /** Show the IME for an EditText inside the panel; window becomes focusable just for this. */
+    private void focusInputAndShowIme(EditText et) {
+        if (et == null) return;
+        applyPanelInputMode(true);
+        et.setFocusable(true); et.setFocusableInTouchMode(true);
+        et.requestFocus();
+        try {
+            InputMethodManager imm = (InputMethodManager) getSystemService(INPUT_METHOD_SERVICE);
+            if (imm != null) imm.showSoftInput(et, InputMethodManager.SHOW_IMPLICIT);
+        } catch (Exception ignored) {}
+        et.postDelayed(() -> {
+            try {
+                InputMethodManager imm = (InputMethodManager) getSystemService(INPUT_METHOD_SERVICE);
+                if (imm != null && panelFocusable) imm.showSoftInput(et, InputMethodManager.SHOW_IMPLICIT);
+            } catch (Exception ignored) {}
+        }, 120);
+    }
+
+    /** Called when an EditText loses focus: hide IME and drop window focusability again. */
+    private void onInputFocusLost() {
+        hideImeAndDropFocus();
+        applyPanelInputMode(false);
+    }
+
+    /** Defer the "leave input mode" decision: focus may just have moved to another EditText. */
+    private void maybeExitInputMode() {
+        if (contentHost == null) { onInputFocusLost(); return; }
+        contentHost.postDelayed(() -> {
+            if (!expanded) return;
+            View f = contentHost.findFocus();
+            if (f instanceof EditText) return; // still typing in some field
+            onInputFocusLost();
+        }, 70);
+    }
+
     private void openTab(String key) {
-        boolean wasInput = tabHasInput(tab);
-        boolean nowInput = tabHasInput(key);
-        if (wasInput && !nowInput) hideImeAndDropFocus();
+        if (tabHasInput(tab) && !tabHasInput(key)) hideImeAndDropFocus();
         tab = key;
-        applyPanelInputMode(nowInput);
+        // Panels stay non-focusable by default so the game underneath remains fully touchable.
+        // Focusability is only turned on when the user taps an EditText (and turned back off
+        // when the field loses focus).
+        applyPanelInputMode(false);
         rebuildTabs();
         refreshContentReset();
-        if (nowInput) {
-            // grab focus into the first field so the keyboard can open with a tap
-            contentHost.postDelayed(() -> {
-                if (!expanded || !tabHasInput(tab)) return;
-                EditText et = contentHost.getChildCount() > 0 ? findEditTextIn(contentHost) : null;
-                if (et != null) { applyPanelInputMode(true); et.setFocusable(true); et.setFocusableInTouchMode(true); }
-            }, 80);
-        }
         resetAutoCollapse();
     }
 
@@ -967,6 +990,14 @@ public class OverlayService extends Service {
         if (homeClock != null) homeClock.setText(hms);
         if (homeDate != null) homeDate.setText("中国时间 · " + (now.get(Calendar.MONTH) + 1) + "月" + now.get(Calendar.DAY_OF_MONTH) + "日 星期" + SkyData.WEEKDAYS[now.get(Calendar.DAY_OF_WEEK) - 1]);
         long nowMs = now.getTimeInMillis();
+        // midnight reset of daily tasks: refresh visible task UI when the China date changes
+        String dayKey = SkyData.dateKey(now);
+        if (lastTaskDay.isEmpty()) {
+            lastTaskDay = dayKey;
+        } else if (!dayKey.equals(lastTaskDay)) {
+            lastTaskDay = dayKey;
+            if ("tasks".equals(tab) || "home".equals(tab)) refreshContent();
+        }
         if ("calendar".equals(tab) && !promptOpen && !calibrating
                 && (!SkyData.dateKey(now).equals(eventsDayKey)
                     || (eventsNextBoundary != Long.MAX_VALUE && nowMs >= eventsNextBoundary))) {
@@ -1436,6 +1467,24 @@ public class OverlayService extends Service {
             et.setPadding(0, Ui.dp(this, 6), 0, Ui.dp(this, 6));
             et.setFocusable(true);
             et.setFocusableInTouchMode(true);
+            et.setImeOptions(android.view.inputmethod.EditorInfo.IME_ACTION_DONE);
+            et.setSingleLine(true);
+            et.setOnEditorActionListener((v, actionId, event) -> {
+                int ime = actionId & android.view.inputmethod.EditorInfo.IME_MASK_ACTION;
+                if (ime == android.view.inputmethod.EditorInfo.IME_ACTION_DONE
+                        || ime == android.view.inputmethod.EditorInfo.IME_ACTION_GO
+                        || (event != null && event.getKeyCode() == android.view.KeyEvent.KEYCODE_ENTER
+                            && event.getAction() == android.view.KeyEvent.ACTION_DOWN)) {
+                    try {
+                        InputMethodManager imm = (InputMethodManager) getSystemService(INPUT_METHOD_SERVICE);
+                        if (imm != null) imm.hideSoftInputFromWindow(et.getWindowToken(), 0);
+                    } catch (Exception ignored) {}
+                    et.clearFocus();
+                    onInputFocusLost();
+                    return true;
+                }
+                return false;
+            });
             et.setOnTouchListener((v, e) -> {
                 if (e.getActionMasked() == MotionEvent.ACTION_DOWN) {
                     applyPanelInputMode(true);
@@ -1444,7 +1493,10 @@ public class OverlayService extends Service {
                 return false;
             });
             et.setOnClickListener(v -> { applyPanelInputMode(true); focusInputAndShowIme(et); });
-            et.setOnFocusChangeListener((v, has) -> { if (has) { applyPanelInputMode(true); focusInputAndShowIme(et); } });
+            et.setOnFocusChangeListener((v, has) -> {
+                if (has) focusInputAndShowIme(et);
+                else maybeExitInputMode();
+            });
             et.addTextChangedListener(new android.text.TextWatcher() {
                 @Override public void beforeTextChanged(CharSequence cs, int st, int c, int a) {}
                 @Override public void onTextChanged(CharSequence cs, int st, int b, int c) {}
@@ -1580,6 +1632,23 @@ public class OverlayService extends Service {
         pid.setSingleLine(true);
         pid.setFocusable(true);
         pid.setFocusableInTouchMode(true);
+        pid.setImeOptions(android.view.inputmethod.EditorInfo.IME_ACTION_DONE);
+        pid.setOnEditorActionListener((v, actionId, event) -> {
+            int ime = actionId & android.view.inputmethod.EditorInfo.IME_MASK_ACTION;
+            if (ime == android.view.inputmethod.EditorInfo.IME_ACTION_DONE
+                    || ime == android.view.inputmethod.EditorInfo.IME_ACTION_GO
+                    || (event != null && event.getKeyCode() == android.view.KeyEvent.KEYCODE_ENTER
+                        && event.getAction() == android.view.KeyEvent.ACTION_DOWN)) {
+                try {
+                    InputMethodManager imm = (InputMethodManager) getSystemService(INPUT_METHOD_SERVICE);
+                    if (imm != null) imm.hideSoftInputFromWindow(pid.getWindowToken(), 0);
+                } catch (Exception ignored) {}
+                pid.clearFocus();
+                onInputFocusLost();
+                return true;
+            }
+            return false;
+        });
         pid.setOnTouchListener((v, e) -> {
             if (e.getActionMasked() == MotionEvent.ACTION_DOWN) {
                 applyPanelInputMode(true);
@@ -1588,7 +1657,10 @@ public class OverlayService extends Service {
             return false;
         });
         pid.setOnClickListener(v -> { applyPanelInputMode(true); focusInputAndShowIme(pid); });
-        pid.setOnFocusChangeListener((v, has) -> { if (has) { applyPanelInputMode(true); focusInputAndShowIme(pid); } });
+        pid.setOnFocusChangeListener((v, has) -> {
+            if (has) focusInputAndShowIme(pid);
+            else maybeExitInputMode();
+        });
         pid.addTextChangedListener(new android.text.TextWatcher() {
             @Override public void beforeTextChanged(CharSequence s2, int a, int b, int d2) {}
             @Override public void onTextChanged(CharSequence s2, int a, int b, int d2) {}
@@ -1806,11 +1878,14 @@ public class OverlayService extends Service {
         dismissPrompt();
         dismissMiniCard();
         if (ballView != null) { try { wm.removeView(ballView); } catch (Exception ignored) {} }
+        hideImeAndDropFocus();
         if (panelView != null) { try { wm.removeView(panelView); } catch (Exception ignored) {} }
         // CRITICAL: reset internal state, otherwise expand() early-returns and the panel never comes back
         ballView = null;
         panelView = null;
         expanded = false;
+        panelFocusable = false;
+        ballCurSize = -1; ballSig = "";
         if (autoCollapseRunnable != null) { handler.removeCallbacks(autoCollapseRunnable); autoCollapseRunnable = null; }
         hideQuickBalls(false);
         stopTick();
