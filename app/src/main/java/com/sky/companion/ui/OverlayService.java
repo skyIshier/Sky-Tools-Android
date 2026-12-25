@@ -6,6 +6,7 @@ package com.sky.companion.ui;
 
 import com.sky.companion.core.Prefs;
 import com.sky.companion.core.SkyData;
+import com.sky.companion.core.NetBlackhole;
 import com.sky.companion.music.player.PlayerService;
 import com.sky.companion.core.DailyTrigger;
 import com.sky.companion.core.WingsClient;
@@ -1078,6 +1079,18 @@ public class OverlayService extends Service {
         daily.addView(Ui.iconBtn(this, R.drawable.ic_play, "查看每日任务", true, v -> runDailyAction()));
         col.addView(daily);
         col.addView(Ui.vspace(this, 10));
+        LinearLayout netc = Ui.card(this, 14);
+        LinearLayout nh = Ui.row(this);
+        nh.addView(Icon.view(this, R.drawable.ic_netoff, 18, Ui.orange(this)));
+        nh.addView(Ui.hspace(this, 8));
+        nh.addView(Ui.tv(this, "断网丢包", 15, Ui.ink(this), Typeface.BOLD), new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1));
+        netc.addView(nh);
+        netc.addView(Ui.vspace(this, 3));
+        netc.addView(Ui.tv(this, "全部流量丢黑洞，本 App 不受影响；再点一下恢复。", 10, Ui.ink2(this)));
+        netc.addView(Ui.vspace(this, 8));
+        netc.addView(Ui.iconBtn(this, R.drawable.ic_netoff, NetBlackhole.running ? "恢复联网" : "开始断网", !NetBlackhole.running, v -> toggleNetFromOverlay()));
+        col.addView(netc);
+        col.addView(Ui.vspace(this, 10));
 
         LinearLayout tcard = Ui.card(this, 14);
         LinearLayout th = Ui.row(this);
@@ -1780,6 +1793,28 @@ public class OverlayService extends Service {
     }
 
     // ================================================================ TAB HEIGHT
+    /** 悬浮窗里切断网：已授权直接切；未授权回主界面授权 */
+    private void toggleNetFromOverlay() {
+        if (NetBlackhole.running) {
+            NetBlackhole.stop(this);
+            toast("已恢复联网");
+            refreshContent();
+            return;
+        }
+        if (NetBlackhole.prepare(this) == null) {
+            NetBlackhole.start(this);
+            toast("断网已开启（丢包模式）");
+            refreshContent();
+        } else {
+            try {
+                startActivity(new Intent(this, MainActivity.class)
+                        .setFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        .putExtra("vpn_setup", true));
+                collapse();
+            } catch (Exception ignored) { }
+        }
+    }
+
     private View buildMusicTab() {
         LinearLayout col = Ui.col(this);
         LinearLayout head = Ui.row(this);
@@ -2211,10 +2246,21 @@ public class OverlayService extends Service {
         for (int i2 = 0; i2 < n; i2++) {
             final com.sky.companion.music.music.Track t = list.get(i2);
             final int idx = i2;
-            boolean active = idx == activeIdx;
+            com.sky.companion.music.music.Track curT = com.sky.companion.music.Bus.getCurrent();
+            boolean active = idx == activeIdx
+                    || (activeIdx < 0 && curT != null && curT.getKey().equals(t.getKey()));
             LinearLayout row = Ui.row(this);
             row.setPadding(Ui.dp(this, 4), Ui.dp(this, 4), Ui.dp(this, 4), Ui.dp(this, 4));
             row.setBackground(Ui.pressable(this, Ui.round(this, Color.TRANSPARENT, 12), 12));
+            if (t.getCoverUrl() != null && !t.getCoverUrl().isEmpty()) {
+                ImageView cv = new ImageView(this);
+                cv.setScaleType(ImageView.ScaleType.CENTER_CROP);
+                cv.setBackground(Ui.round(this, 0xFF000000, 8));
+                cv.setClipToOutline(true);
+                com.sky.companion.music.ui.Covers.INSTANCE.load(t.getCoverUrl(), cv);
+                row.addView(cv, new LinearLayout.LayoutParams(Ui.dp(this, 34), Ui.dp(this, 34)));
+                row.addView(Ui.hspace(this, 8));
+            }
             LinearLayout mid = Ui.col(this);
             TextView name = Ui.tv(this, t.getName(), 12, active ? Ui.blue(this) : Ui.ink(this), Typeface.BOLD);
             name.setSingleLine(true);
@@ -2593,7 +2639,10 @@ public class OverlayService extends Service {
                 com.sky.companion.music.Bus.State st = com.sky.companion.music.Bus.getState();
                 String s;
                 if (st == com.sky.companion.music.Bus.State.PLAYING) s = "正在播放";
-                else if (st == com.sky.companion.music.Bus.State.LOADING) s = "缓冲中…";
+                else if (st == com.sky.companion.music.Bus.State.LOADING) {
+                    String msg = com.sky.companion.music.Bus.getMessage();
+                    s = msg == null || msg.isEmpty() ? "缓冲中…" : msg;
+                }
                 else if (st == com.sky.companion.music.Bus.State.PAUSED) s = "已暂停";
                 else if (st == com.sky.companion.music.Bus.State.ERROR) s = "出错了";
                 else s = "";

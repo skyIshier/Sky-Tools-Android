@@ -66,6 +66,31 @@ object QqSource : SourceApi {
 
     fun logout() = saveSession(null)
 
+    /** 粘贴 Cookie 登录：qqmusic_uin=..; qqmusic_key=..; login_type=.. */
+    fun cookieLoginRaw(raw: String): Boolean {
+        var uin = ""; var key = ""; var lt = 2
+        for (part in raw.split(';')) {
+            val kv = part.trim()
+            val name = kv.substringBefore('=').trim()
+            val v = kv.substringAfter('=', "").trim()
+            when (name) {
+                "qqmusic_uin" -> uin = v
+                "qqmusic_key" -> key = v
+                "login_type" -> lt = v.toIntOrNull() ?: 2
+            }
+        }
+        return cookieLogin(uin, key, lt)
+    }
+
+    /** 用 uin+key 建会话（先 GetLoginUserInfo 验证） */
+    fun cookieLogin(uin: String, key: String, loginType: Int): Boolean {
+        if (uin.isEmpty() || key.isEmpty()) return false
+        return if (verifySession(uin, key, JSONObject())) {
+            saveSession(Session(uin, key, loginType, "", ""))
+            true
+        } else false
+    }
+
     override val loggedIn: Boolean get() = session != null
     override fun loadAccount(): Boolean = session != null
 

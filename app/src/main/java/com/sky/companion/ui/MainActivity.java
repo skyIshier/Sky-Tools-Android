@@ -11,6 +11,7 @@ import com.sky.companion.core.WingsClient;
 import com.sky.companion.core.QrUtil;
 import com.sky.companion.core.HeightDecoder;
 import com.sky.companion.core.HeightShare;
+import com.sky.companion.core.NetBlackhole;
 import com.sky.companion.shizuku.SkyShizukuKeySender;
 import android.app.Activity;
 import android.content.BroadcastReceiver;
@@ -49,6 +50,7 @@ import com.sky.companion.R;
 /** Main app shell. Theme, accent, background, icons all configurable and persisted. */
 public class MainActivity extends Activity {
     private static final int REQ_PROJECTION = 101;
+    private static final int REQ_VPN = 102;
     private String currentTab = "home";
     private LinearLayout content;
     private final java.util.List<LinearLayout> navItems = new java.util.ArrayList<>();
@@ -96,6 +98,7 @@ public class MainActivity extends Activity {
         buildRoot();
         String openTab = getIntent() == null ? null : getIntent().getStringExtra("open_tab");
         if (openTab != null && !openTab.isEmpty()) selectTab(openTab);
+        handleVpnSetup(getIntent());
         if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission("android.permission.POST_NOTIFICATIONS") != PackageManager.PERMISSION_GRANTED) {
             requestPermissions(new String[]{"android.permission.POST_NOTIFICATIONS"}, 11);
         }
@@ -147,6 +150,15 @@ public class MainActivity extends Activity {
         setIntent(intent);
         String tab = intent.getStringExtra("open_tab");
         if (tab != null) selectTab(tab);
+        handleVpnSetup(intent);
+    }
+
+    /** 悬浮窗发起的断网：需要系统授权时在这里跑授权弹窗 */
+    private void handleVpnSetup(Intent intent) {
+        if (intent == null || !intent.getBooleanExtra("vpn_setup", false)) return;
+        if (NetBlackhole.running) { Toast.makeText(this, "断网已在开启中", Toast.LENGTH_SHORT).show(); return; }
+        boolean on = NetBlackhole.toggleWithConsent(this, REQ_VPN);
+        if (!on) Toast.makeText(this, "请在系统弹窗里授权 VPN", Toast.LENGTH_SHORT).show();
     }
 
     @Override public void onConfigurationChanged(android.content.res.Configuration newConfig) {
@@ -410,6 +422,27 @@ public class MainActivity extends Activity {
         boolean shizukuOk = SkyShizukuKeySender.isGranted();
         dailyCard.addView(Ui.tv(this, "状态：" + SkyShizukuKeySender.statusText(), 10, shizukuOk ? Ui.green(this) : Ui.ink2(this)));
         col.addView(dailyCard);
+        col.addView(Ui.vspace(this, 12));
+        LinearLayout netCard = Ui.card(this, 16);
+        netCard.addView(Ui.iconTextRow(this, R.drawable.ic_netoff, "断网 · 丢包模式", Ui.ink(this), 16));
+        netCard.addView(Ui.tv(this, "一键把全部流量丢进黑洞（等同拔网线，不关数据开关）；本 App 不受影响。", 11, Ui.ink2(this)));
+        netCard.addView(Ui.vspace(this, 10));
+        netCard.addView(Ui.iconBtn(this, R.drawable.ic_netoff,
+                NetBlackhole.running ? "恢复联网" : "开始断网",
+                !NetBlackhole.running,
+                v -> {
+                    boolean on = NetBlackhole.toggleWithConsent(this, REQ_VPN);
+                    if (on) {
+                        Toast.makeText(this, NetBlackhole.running ? "断网已开启（丢包模式）" : "已恢复联网", Toast.LENGTH_SHORT).show();
+                    } else {
+                        Toast.makeText(this, "请在系统弹窗里授权 VPN", Toast.LENGTH_SHORT).show();
+                    }
+                    selectTab(currentTab);
+                }));
+        netCard.addView(Ui.vspace(this, 6));
+        netCard.addView(Ui.tv(this, NetBlackhole.running ? "状态：已断网（丢包中）" : "状态：未开启", 10,
+                NetBlackhole.running ? Ui.orange(this) : Ui.ink2(this)));
+        col.addView(netCard);
         col.addView(Ui.vspace(this, 12));
 
         LinearLayout taskCard = Ui.card(this, 16);
@@ -1135,6 +1168,16 @@ public class MainActivity extends Activity {
 
     @Override protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode == REQ_VPN) {
+            if (resultCode == RESULT_OK) {
+                NetBlackhole.start(this);
+                Toast.makeText(this, "断网已开启（丢包模式）", Toast.LENGTH_SHORT).show();
+            } else {
+                Toast.makeText(this, "未授权 VPN，断网未开启", Toast.LENGTH_SHORT).show();
+            }
+            selectTab(currentTab);
+            return;
+        }
         if (requestCode == REQ_PROJECTION) {
             if (resultCode == RESULT_OK && data != null) {
                 Intent svc = new Intent(this, ScreenCaptureService.class);

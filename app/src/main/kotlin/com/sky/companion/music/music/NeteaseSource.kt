@@ -35,6 +35,47 @@ object NeteaseSource : SourceApi {
 
     fun logout() = saveCookie("")
 
+    /** 手机号 + 密码登录（weapi/login/cellphone，密码 MD5）。成功返回 true */
+    fun loginByPhone(phone: String, password: String): Boolean {
+        val ph = phone.trim()
+        val pw = password.trim()
+        if (ph.isEmpty() || pw.isEmpty()) return false
+        val md5 = java.security.MessageDigest.getInstance("MD5")
+            .digest(pw.toByteArray(Charsets.UTF_8))
+            .joinToString("") { "%02x".format(it) }
+        val resp = Weapi.post(
+            "https://music.163.com/weapi/login/cellphone",
+            """{"phone":"$ph","countrycode":"86","password":"$md5","rememberLogin":"true"}""",
+        ) ?: return false
+        val root = runCatching { JSONObject(resp.body) }.getOrNull() ?: return false
+        if (root.optInt("code", 0) != 200) return false
+        return extractAndSave(resp.setCookies)
+    }
+
+    /** 粘贴 Cookie 登录（至少包含 MUSIC_U=...；也可只贴 MUSIC_U 的值） */
+    fun cookieLogin(raw: String): Boolean {
+        val clean = raw.trim().trim('"').replace("\n", "").trim()
+        if (clean.isEmpty()) return false
+        val c = if ("=" in clean) clean else "MUSIC_U=$clean"
+        if (!c.contains("MUSIC_U=")) return false
+        saveCookie(c)
+        return loadAccount()
+    }
+
+    /** 从 Set-Cookie 里挑出登录关键项并保存 */
+    private fun extractAndSave(setCookies: List<String>): Boolean {
+        val wanted = setOf("MUSIC_U", "__csrf", "MUSIC_A_T", "MUSIC_R_T", "NMTID")
+        val parts = mutableListOf<String>()
+        for (sc in setCookies) {
+            val kv = sc.substringBefore(';').trim()
+            if (kv.substringBefore('=') in wanted && kv.length > kv.substringBefore('=').length + 1) parts += kv
+        }
+        val c = parts.joinToString("; ")
+        if (!c.contains("MUSIC_U=")) return false
+        saveCookie(c)
+        return true
+    }
+
     private fun cookieHeader(): String {
         val c = cookie()
         return if (c.isEmpty()) UA_COOKIE else "$c; $UA_COOKIE"
@@ -60,14 +101,8 @@ object NeteaseSource : SourceApi {
         val root = runCatching { JSONObject(resp.body) }.getOrNull() ?: return 801 to null
         val code = root.optInt("code", 801)
         if (code == 803) {
-            val wanted = setOf("MUSIC_U", "__csrf", "MUSIC_A_T", "MUSIC_R_T", "NMTID")
-            val parts = mutableListOf<String>()
-            for (sc in resp.setCookies) {
-                val kv = sc.substringBefore(';').trim()
-                if (kv.substringBefore('=') in wanted && kv.length > kv.substringBefore('=').length + 1) parts += kv
-            }
-            val c = parts.joinToString("; ")
-            return 803 to c.takeIf { it.contains("MUSIC_U=") }
+            val c = runCatching { extractAndSave(resp.setCookies) }.getOrDefault(false)
+            return if (c) 803 to cookie() else 803 to null
         }
         return code to null
     }

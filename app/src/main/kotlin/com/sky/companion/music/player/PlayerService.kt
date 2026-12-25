@@ -65,6 +65,9 @@ class PlayerService : Service() {
 
     private val handler = Handler(Looper.getMainLooper())
     private val io = Executors.newSingleThreadExecutor()
+
+    /** 歌词单独一条线程：慢歌词不再拖慢播放地址获取（点歌延迟的主因） */
+    private val lyricIo = Executors.newSingleThreadExecutor()
     private val random = Random()
     private val player = MediaPlayer()
     private var prepared = false
@@ -122,6 +125,7 @@ class PlayerService : Service() {
         session?.release()
         abandonFocus()
         io.shutdownNow()
+        lyricIo.shutdownNow()
         super.onDestroy()
     }
 
@@ -266,15 +270,22 @@ class PlayerService : Service() {
         buildNotification()
         updateSessionMetadata()
 
-        io.execute {
-            runCatching { player.reset() }
-            if (gen != loadGen) return@execute
-
-            // 歌词（失败不影响播放）
+        // 歌词并行加载：绝不挡在播放地址前面
+        lyricIo.execute {
             val lyric = try { Sources.api(track.source).lyrics(track) } catch (_: Exception) { null }
             handler.post {
                 if (Bus.current?.key == track.key && gen == loadGen) {
                     Bus.lyrics = lyric
+                    Bus.changed()
+                }
+            }
+        }
+        io.execute {
+            runCatching { player.reset() }
+            if (gen != loadGen) return@execute
+            handler.post {
+                if (gen == loadGen && Bus.state == Bus.State.LOADING) {
+                    Bus.message = "获取播放地址…"
                     Bus.changed()
                 }
             }
@@ -287,17 +298,16 @@ class PlayerService : Service() {
                 return@execute
             }
             if (gen != loadGen) return@execute
-            // 重定向解析也是网络调用，必须在 io 线程（之前在主线程只会被
-            // NetworkOnMainThreadException 吞掉，从未真正解析过）
-            val resolved = try { Http.resolveRedirects(su.url) } catch (_: Exception) { su.url }
-            if (gen != loadGen) return@execute
-            startPlayback(resolved, su.trial, su.format)
+            // MediaPlayer 自己会跟 30x 重定向，解析直链纯属多余往返，直接给原始地址
+            startPlayback(su.url, su.trial, su.format)
         }
     }
 
     private fun startPlayback(url: String, trial: Boolean, format: String) {
         Bus.trial = trial
         Bus.playingQuality = format
+        Bus.message = ""
+        Bus.changed()
         try {
             player.setDataSource(url)
             player.prepareAsync()

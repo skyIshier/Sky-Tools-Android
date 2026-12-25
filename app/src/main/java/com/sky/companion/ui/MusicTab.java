@@ -350,6 +350,8 @@ public class MusicTab implements Bus.Listener {
             LinearLayout row = Ui.row(act);
             row.setPadding(Ui.dp(act, 6), Ui.dp(act, 6), Ui.dp(act, 6), Ui.dp(act, 6));
             row.setBackground(Ui.pressable(act, Ui.round(act, Color.TRANSPARENT, 12), 12));
+            com.sky.companion.music.music.Track curT = com.sky.companion.music.Bus.getCurrent();
+            boolean playingThis = curT != null && curT.getKey().equals(t.getKey());
             ImageView cv = new ImageView(act);
             cv.setScaleType(ImageView.ScaleType.CENTER_CROP);
             cv.setBackground(Ui.round(act, 0xFF000000, 8));
@@ -357,8 +359,14 @@ public class MusicTab implements Bus.Listener {
             Covers.INSTANCE.load(t.getCoverUrl(), cv);
             row.addView(cv, new LinearLayout.LayoutParams(Ui.dp(act, 42), Ui.dp(act, 42)));
             row.addView(Ui.hspace(act, 10));
+            cv.setScaleType(ImageView.ScaleType.CENTER_CROP);
+            cv.setBackground(Ui.round(act, 0xFF000000, 8));
+            cv.setClipToOutline(true);
+            Covers.INSTANCE.load(t.getCoverUrl(), cv);
+            row.addView(cv, new LinearLayout.LayoutParams(Ui.dp(act, 42), Ui.dp(act, 42)));
+            row.addView(Ui.hspace(act, 10));
             LinearLayout mid = Ui.col(act);
-            TextView name = Ui.tv(act, t.getName(), 14, Ui.ink(act), Typeface.BOLD);
+            TextView name = Ui.tv(act, t.getName(), 14, playingThis ? Ui.blue(act) : Ui.ink(act), Typeface.BOLD);
             name.setSingleLine(true);
             mid.addView(name);
             String sub = t.getArtistText() + (t.getAlbum().isEmpty() ? "" : " · " + t.getAlbum());
@@ -368,6 +376,7 @@ public class MusicTab implements Bus.Listener {
             row.addView(mid, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1));
             LinearLayout right = Ui.col(act);
             right.setGravity(Gravity.END);
+            if (playingThis) right.addView(Ui.tv(act, "▶", 12, Ui.blue(act), Typeface.BOLD));
             if (t.getVip()) right.addView(Ui.tv(act, "VIP", 10, Ui.orange(act), Typeface.BOLD));
             right.addView(Ui.tv(act, fmtMs(t.getDurationMs()), 11, Ui.ink2(act)));
             row.addView(right);
@@ -527,6 +536,17 @@ public class MusicTab implements Bus.Listener {
             card.addView(Ui.tv(act, benefit, 12, Ui.ink2(act)));
             card.addView(Ui.vspace(act, 6));
             card.addView(Ui.iconBtn(act, R.drawable.ic_check, "扫码登录", true, v -> showLogin(ms)));
+            card.addView(Ui.vspace(act, 6));
+            if (ms == MusicSource.NETEASE) {
+                card.addView(Ui.iconBtn(act, R.drawable.ic_edit, "手机号 + 密码登录", false, v -> showPasswordLogin()));
+                card.addView(Ui.vspace(act, 6));
+            }
+            if (ms == MusicSource.NETEASE || ms == MusicSource.QQ) {
+                card.addView(Ui.iconBtn(act, R.drawable.ic_copy, "粘贴 Cookie 登录", false, v -> showCookieLogin(ms)));
+            }
+            if (ms == MusicSource.KUGOU) {
+                card.addView(Ui.tv(act, "酷狗暂只支持扫码登录。", 11, Ui.ink2(act)));
+            }
         }
         accountHost.addView(card);
     }
@@ -656,6 +676,92 @@ public class MusicTab implements Bus.Listener {
                 }
             }
         }, "music-login").start();
+    }
+
+    /** 网易云手机号 + 密码登录 */
+    private void showPasswordLogin() {
+        LinearLayout host = Ui.col(act);
+        final EditText phone = new EditText(act);
+        phone.setHint("手机号");
+        phone.setTextSize(14);
+        phone.setTextColor(Ui.ink(act));
+        phone.setHintTextColor(Ui.ink2(act));
+        phone.setBackground(Ui.roundStroke(act, Ui.surface2(act), Ui.divider(act), 12));
+        phone.setPadding(Ui.dp(act, 12), Ui.dp(act, 10), Ui.dp(act, 12), Ui.dp(act, 10));
+        phone.setSingleLine(true);
+        phone.setInputType(android.text.InputType.TYPE_CLASS_PHONE);
+        host.addView(phone);
+        host.addView(Ui.vspace(act, 8));
+        final EditText pw = new EditText(act);
+        pw.setHint("密码");
+        pw.setTextSize(14);
+        pw.setTextColor(Ui.ink(act));
+        pw.setHintTextColor(Ui.ink2(act));
+        pw.setBackground(Ui.roundStroke(act, Ui.surface2(act), Ui.divider(act), 12));
+        pw.setPadding(Ui.dp(act, 12), Ui.dp(act, 10), Ui.dp(act, 12), Ui.dp(act, 10));
+        pw.setSingleLine(true);
+        pw.setInputType(android.text.InputType.TYPE_CLASS_TEXT | android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD);
+        host.addView(pw);
+        host.addView(Ui.vspace(act, 8));
+        host.addView(Ui.tv(act, "密码只用于在本机加密登录网易云，不会保存。", 11, Ui.ink2(act)));
+        new Sheet.Builder(act).setTitle("网易云密码登录").setView(host)
+                .setPositiveButton("登录", (d, w) -> {
+                    String ph = phone.getText().toString().trim();
+                    String ps = pw.getText().toString().trim();
+                    if (ph.isEmpty() || ps.isEmpty()) { toast("请填写手机号和密码"); return; }
+                    toast("正在登录…");
+                    new Thread(() -> {
+                        boolean ok;
+                        try { ok = NeteaseSource.INSTANCE.loginByPhone(ph, ps); }
+                        catch (Throwable t) { ok = false; }
+                        final boolean done = ok;
+                        handler.post(() -> {
+                            toast(done ? "登录成功" : "登录失败（手机号或密码不对）");
+                            renderAccount();
+                            loadDiscover();
+                        });
+                    }, "music-login-pw").start();
+                })
+                .setNegativeButton("取消", null).show();
+    }
+
+    /** 粘贴 Cookie 登录（网易云 MUSIC_U / QQ qqmusic_uin+key） */
+    private void showCookieLogin(MusicSource ms) {
+        LinearLayout host = Ui.col(act);
+        final EditText et = new EditText(act);
+        et.setHint(ms == MusicSource.QQ
+                ? "qqmusic_uin=..; qqmusic_key=..; login_type=.."
+                : "MUSIC_U=…（或只贴 MUSIC_U 的值）");
+        et.setTextSize(13);
+        et.setTextColor(Ui.ink(act));
+        et.setHintTextColor(Ui.ink2(act));
+        et.setBackground(Ui.roundStroke(act, Ui.surface2(act), Ui.divider(act), 12));
+        et.setPadding(Ui.dp(act, 12), Ui.dp(act, 10), Ui.dp(act, 12), Ui.dp(act, 10));
+        et.setSingleLine(false);
+        et.setMinLines(2);
+        host.addView(et);
+        host.addView(Ui.vspace(act, 8));
+        host.addView(Ui.tv(act, "从手机浏览器登录音乐网页版后，复制 Cookie 粘进来即可。", 11, Ui.ink2(act)));
+        new Sheet.Builder(act).setTitle("粘贴 Cookie 登录 · " + ms.getLabel()).setView(host)
+                .setPositiveButton("登录", (d, w) -> {
+                    String raw = et.getText().toString();
+                    if (raw.trim().isEmpty()) { toast("先粘贴 Cookie"); return; }
+                    toast("正在验证…");
+                    new Thread(() -> {
+                        boolean ok;
+                        try {
+                            if (ms == MusicSource.QQ) ok = QqSource.INSTANCE.cookieLoginRaw(raw);
+                            else ok = NeteaseSource.INSTANCE.cookieLogin(raw);
+                        } catch (Throwable t) { ok = false; }
+                        final boolean done = ok;
+                        handler.post(() -> {
+                            toast(done ? "登录成功" : "验证失败（Cookie 无效或已过期）");
+                            renderAccount();
+                            loadDiscover();
+                        });
+                    }, "music-login-ck").start();
+                })
+                .setNegativeButton("取消", null).show();
     }
 
     private void post(final TextView tv, final int my, final int[] gen, final String s) {
