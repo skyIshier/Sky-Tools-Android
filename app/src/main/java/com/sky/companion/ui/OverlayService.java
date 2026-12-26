@@ -2867,8 +2867,8 @@ public class OverlayService extends Service {
         chipRow.addView(barChip("锁定", v -> {
             com.sky.companion.music.MusicPrefs.setLyricLocked(true);
             applyMusicBarLock();
-            showLyricUnlockChip();
-            toast("已锁定穿透 · 点屏幕右上角「解锁」恢复");
+            showLyricUnlockChip(musicBarParams);
+            toast("已锁定 · 无框穿透 · 点「解锁」恢复");
         }));
         chipRow.addView(Ui.hspace(this, 6));
         chipRow.addView(barChip("✕", v -> hideMusicLyricBar()));
@@ -2955,9 +2955,12 @@ public class OverlayService extends Service {
         head.addView(Ui.hspace(this, 6));
         head.addView(winChip("锁定", v -> {
             com.sky.companion.music.MusicPrefs.setLyricLocked(true);
+            // 框直接消失：无框歌词穿透悬浮，「解锁」键留在原地
+            musicWinChrome = false;
+            applyWinChrome();
             applyMusicWinLock();
-            showLyricUnlockChip();
-            toast("已锁定穿透 · 点屏幕右上角「解锁」恢复");
+            showLyricUnlockChip(musicWinParams);
+            toast("已锁定 · 无框穿透 · 点「解锁」恢复");
         }));
         head.addView(Ui.hspace(this, 6));
         head.addView(winChip("✕", v -> hideMusicLyricWindow()));
@@ -3331,30 +3334,43 @@ public class OverlayService extends Service {
     }
 
     /** 解锁小浮标：锁定穿透后窗口本身收不到触摸，用这个独立小窗恢复 */
-    private void showLyricUnlockChip() {
-        if (lyricUnlockChip != null) return;
+    /** 解锁浮标：锁定时整窗穿透收不到触摸，用它原地顶替「锁定」键（吸附宿主窗口右上角） */
+    private void showLyricUnlockChip(WindowManager.LayoutParams host) {
+        if (lyricUnlockChip != null || host == null) return;
         if (!android.provider.Settings.canDrawOverlays(this)) return;
-        TextView chip = Ui.tv(this, "解锁", 11, Color.WHITE, Typeface.BOLD);
+        TextView chip = Ui.tv(this, "解锁", 10.5f, Color.WHITE, Typeface.BOLD);
         chip.setGravity(Gravity.CENTER);
         chip.setBackground(Ui.pressable(this, Ui.round(this, 0xCC1C1C22, 14), 14));
-        chip.setPadding(Ui.dp(this, 10), Ui.dp(this, 5), Ui.dp(this, 10), Ui.dp(this, 5));
+        chip.setPadding(Ui.dp(this, 7), Ui.dp(this, 3), Ui.dp(this, 7), Ui.dp(this, 3));
         chip.setElevation(Ui.dp(this, 6));
         WindowManager.LayoutParams p = baseParams(WindowManager.LayoutParams.WRAP_CONTENT,
                 WindowManager.LayoutParams.WRAP_CONTENT, false);
         p.flags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
                 | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN;
-        p.x = Math.max(Ui.dp(this, 4), sw() - Ui.dp(this, 64));
-        p.y = Ui.dp(this, 8);
+        // 初始：宿主窗口右上角（锁定键原来的位置）
+        p.x = Math.max(0, host.x + host.width - Ui.dp(this, 70));
+        p.y = Math.max(0, host.y + Ui.dp(this, 2));
         chip.setOnClickListener(v -> {
             com.sky.companion.music.MusicPrefs.setLyricLocked(false);
             applyMusicWinLock();
             applyMusicBarLock();
             hideLyricUnlockChip();
+            // 恢复到锁定前的样子：框 + 控制回来
+            if (musicWinView != null) { musicWinChrome = true; applyWinChrome(); }
             toast("已解除锁定");
         });
         try { wm.addView(chip, p); } catch (Exception ignored) { return; }
         lyricUnlockChip = chip;
         lyricUnlockChipParams = p;
+        // 按实际宽度精确贴齐右上角
+        final TextView cv = chip;
+        cv.post(() -> {
+            if (lyricUnlockChip != cv || lyricUnlockChipParams == null) return;
+            try {
+                lyricUnlockChipParams.x = Math.max(0, host.x + host.width - cv.getWidth() - Ui.dp(this, 8));
+                wm.updateViewLayout(cv, lyricUnlockChipParams);
+            } catch (Exception ignored) { }
+        });
     }
 
     private void hideLyricUnlockChip() {
