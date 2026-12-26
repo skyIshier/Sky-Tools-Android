@@ -242,10 +242,7 @@ class PlayerService : Service() {
     fun prev() {
         val q = Bus.queue
         if (q.isEmpty()) return
-        if (Bus.state == Bus.State.PLAYING && Bus.livePosition() > 3000) {
-            seekTo(0)
-            return
-        }
+        // 始终切到上一首：之前播放超过 3 秒会只重播当前歌，用户点上一首没反应
         Bus.index = if (Bus.index - 1 < 0) q.size - 1 else Bus.index - 1
         loadCurrent()
     }
