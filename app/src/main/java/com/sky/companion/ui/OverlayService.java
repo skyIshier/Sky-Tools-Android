@@ -137,6 +137,8 @@ public class OverlayService extends Service {
     private String musicWinFor = "";
     private boolean musicWinChrome = false;
     private int musicWinHBeforeChrome = 0;
+    private TextView musicWinLockBtn = null;
+    private boolean musicWinChromeBeforeLock = false;
     private View lyricUnlockChip = null;
     private WindowManager.LayoutParams lyricUnlockChipParams = null;
     private String musicQueueSig = "";
@@ -1375,6 +1377,16 @@ public class OverlayService extends Service {
             LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(0, cellH, 1);
             clp.setMargins(Ui.dp(this, 1.5f), 0, Ui.dp(this, 1.5f), 0);
             weekRow.addView(cell, clp);
+        }
+        // 最后一行不满 7 格时补空位：格子不再被拉伸、日期与星期对齐
+        int usedSlots = (firstDow + dim) % 7;
+        if (usedSlots != 0 && weekRow != null) {
+            for (int k = usedSlots; k < 7; k++) {
+                View pad = new View(this);
+                LinearLayout.LayoutParams plp = new LinearLayout.LayoutParams(0, cellH, 1);
+                plp.setMargins(Ui.dp(this, 1.5f), 0, Ui.dp(this, 1.5f), 0);
+                weekRow.addView(pad, plp);
+            }
         }
         col.addView(Ui.vspace(this, 6));
         col.addView(CalendarKit.legend(this));
@@ -2953,15 +2965,7 @@ public class OverlayService extends Service {
         head.addView(Ui.hspace(this, 6));
         head.addView(winChip("颜色", v -> showLyricColorPrompt()));
         head.addView(Ui.hspace(this, 6));
-        head.addView(winChip("锁定", v -> {
-            com.sky.companion.music.MusicPrefs.setLyricLocked(true);
-            // 框直接消失：无框歌词穿透悬浮，「解锁」键留在原地
-            musicWinChrome = false;
-            applyWinChrome();
-            applyMusicWinLock();
-            showLyricUnlockChip(musicWinParams);
-            toast("已锁定 · 无框穿透 · 点「解锁」恢复");
-        }));
+        head.addView(winChip("锁定", v -> lockLyricWindow()));
         head.addView(Ui.hspace(this, 6));
         head.addView(winChip("✕", v -> hideMusicLyricWindow()));
         host.addView(head, new LinearLayout.LayoutParams(
@@ -3005,7 +3009,7 @@ public class OverlayService extends Service {
         int[] mm0 = winMinSize();
         if (w0 <= 0 || h0 <= 0) { w0 = Math.max(mm0[0], (int) (sw() * 0.80f)); h0 = Math.max(mm0[1], (int) (sh0 * 0.24f)); }
         w0 = Math.max(mm0[0], Math.min((int) (sw() * 0.99f), w0));
-        h0 = Math.max(mm0[1], Math.min((int) (sh0 * 0.82f), h0));
+        h0 = Math.max(mm0[1], Math.min(sh0 - Ui.dp(this, 48), h0));
         WindowManager.LayoutParams p = baseParams(w0, h0, false);
         p.flags |= WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL;
         p.x = com.sky.companion.music.MusicPrefs.getLyricWinX() != Integer.MIN_VALUE
@@ -3022,6 +3026,17 @@ public class OverlayService extends Service {
         glp.rightMargin = Ui.dp(this, 2);
         glp.bottomMargin = Ui.dp(this, 2);
         wrap.addView(musicWinGrip, glp);
+        // 常驻锁定键：无框状态也固定显示在右上角，不跟框一起消失
+        musicWinLockBtn = Ui.tv(this, "锁", 11, 0xFFEAF0FF, Typeface.BOLD);
+        musicWinLockBtn.setGravity(Gravity.CENTER);
+        musicWinLockBtn.setShadowLayer(3, 1, 1, 0xAA000000);
+        musicWinLockBtn.setBackground(Ui.pressable(this, Ui.round(this, 0x66101014, 12), 12));
+        FrameLayout.LayoutParams lk = new FrameLayout.LayoutParams(
+                Ui.dp(this, 26), Ui.dp(this, 26), Gravity.TOP | Gravity.END);
+        lk.rightMargin = Ui.dp(this, 4);
+        lk.topMargin = Ui.dp(this, 4);
+        musicWinLockBtn.setOnClickListener(v -> lockLyricWindow());
+        wrap.addView(musicWinLockBtn, lk);
         musicWinRoot = wrap;
         try { wm.addView(wrap, p); } catch (Exception e) { return false; }
         musicWinView = host;
@@ -3087,27 +3102,39 @@ public class OverlayService extends Service {
     }
 
     /** 点击歌词区域：背景框 + 控制条 出现/消失 */
-    private void toggleWinChrome() {
-        boolean opening = !musicWinChrome;
-        if (opening && musicWinParams != null) musicWinHBeforeChrome = musicWinParams.height;
-        musicWinChrome = opening;
+    private void toggleWinChrome() { setWinChrome(!musicWinChrome); }
+
+    /** 统一的开/关框：高度跟无框状态走（开=至少容纳控制框；关=回到无框高度，不留空白） */
+    private void setWinChrome(boolean open) {
+        if (musicWinParams == null || musicWinRoot == null) return;
+        if (open && !musicWinChrome) musicWinHBeforeChrome = musicWinParams.height;
+        musicWinChrome = open;
         applyWinChrome();
-        if (musicWinParams != null && musicWinRoot != null) {
-            int[] mm = winMinSize();
-            int target = musicWinParams.height;
-            if (opening) {
-                if (target < mm[1]) target = mm[1];
-            } else if (musicWinHBeforeChrome > 0) {
-                // 收起控制后回到展开前高度（不低于三句歌词的最小高度）
-                target = Math.max(mm[1], Math.min(musicWinHBeforeChrome, (int) (sh() * 0.82f)));
-                musicWinHBeforeChrome = 0;
-            }
-            if (target != musicWinParams.height) {
-                musicWinParams.height = target;
-                try { wm.updateViewLayout(musicWinRoot, musicWinParams); } catch (Exception ignored) { }
-            }
+        int[] mm = winMinSize();
+        int target = musicWinParams.height;
+        if (open) {
+            if (target < mm[1]) target = mm[1];
+        } else {
+            int back = musicWinHBeforeChrome > 0 ? musicWinHBeforeChrome : target;
+            target = Math.max(mm[1], Math.min(back, sh() - Ui.dp(this, 48)));
+            musicWinHBeforeChrome = 0;
+        }
+        if (target != musicWinParams.height) {
+            musicWinParams.height = target;
+            try { wm.updateViewLayout(musicWinRoot, musicWinParams); } catch (Exception ignored) { }
         }
         ensureWinMinSize();
+    }
+
+    /** 锁定：收起框并把高度收回无框状态（行数不变），原地留「解锁」 */
+    private void lockLyricWindow() {
+        if (musicWinRoot == null) return;
+        musicWinChromeBeforeLock = musicWinChrome;
+        com.sky.companion.music.MusicPrefs.setLyricLocked(true);
+        setWinChrome(false);
+        applyMusicWinLock();
+        showLyricUnlockChip(musicWinParams);
+        toast("已锁定 · 无框穿透 · 点「解锁」恢复");
     }
 
     private void applyWinChrome() {
@@ -3123,6 +3150,10 @@ public class OverlayService extends Service {
         }
         if (musicWinHead != null) musicWinHead.setVisibility(musicWinChrome ? View.VISIBLE : View.GONE);
         if (musicWinPlayRow != null) musicWinPlayRow.setVisibility(musicWinChrome ? View.VISIBLE : View.GONE);
+        // 常驻锁定键：框展开时隐藏（框内有「锁定」），无框且未锁定时显示
+        if (musicWinLockBtn != null)
+            musicWinLockBtn.setVisibility(musicWinChrome || com.sky.companion.music.MusicPrefs.getLyricLocked()
+                    ? View.GONE : View.VISIBLE);
     }
 
     /** 右下角手柄拖动缩放：右上角固定，往右下拉变大、往左上拉变小；下限保证两句歌词且不截断 */
@@ -3138,7 +3169,7 @@ public class OverlayService extends Service {
                 case MotionEvent.ACTION_MOVE: {
                     float dx = e.getRawX() - downX[0], dy = e.getRawY() - downY[0];
                     int[] mm = winMinSize();
-                    int maxW = (int) (sw() * 0.99f), maxH = (int) (sh() * 0.82f);
+                    int maxW = (int) (sw() * 0.99f), maxH = sh() - Ui.dp(this, 48);
                     p.width = Math.max(mm[0], Math.min(maxW, startW[0] + (int) dx));
                     p.height = Math.max(mm[1], Math.min(maxH, startH[0] + (int) dy));
                     p.x = startX[0] + (startW[0] - p.width); // 右上角锚定，向左扩展
@@ -3240,7 +3271,7 @@ public class OverlayService extends Service {
         int minH = threeLineH + Ui.dp(this, 8) + Ui.dp(this, 4) * 2;
         if (musicWinChrome) minH += winChromeHeight();
         minH = Math.max(minH, (int) (sh() * 0.12f));
-        minH = Math.min(minH, (int) (sh() * 0.82f));
+        minH = Math.min(minH, sh() - Ui.dp(this, 48));
         return new int[]{minW, minH};
     }
 
@@ -3314,6 +3345,7 @@ public class OverlayService extends Service {
         musicWinHead = null;
         musicWinPlayRow = null;
         musicWinPlayIcon = null;
+        musicWinLockBtn = null;
         musicWinViews.clear();
         musicWinCur = -1;
         musicWinFor = "";
@@ -3349,14 +3381,14 @@ public class OverlayService extends Service {
                 | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN;
         // 初始：宿主窗口右上角（锁定键原来的位置）
         p.x = Math.max(0, host.x + host.width - Ui.dp(this, 70));
-        p.y = Math.max(0, host.y + Ui.dp(this, 2));
+        p.y = Math.max(0, host.y + Ui.dp(this, 4));
         chip.setOnClickListener(v -> {
             com.sky.companion.music.MusicPrefs.setLyricLocked(false);
             applyMusicWinLock();
             applyMusicBarLock();
             hideLyricUnlockChip();
-            // 恢复到锁定前的样子：框 + 控制回来
-            if (musicWinView != null) { musicWinChrome = true; applyWinChrome(); }
+            // 恢复锁定前的框状态（锁之前开着的回来，无框的保持无框）+ 高度回弹
+            if (musicWinView != null) setWinChrome(musicWinChromeBeforeLock);
             toast("已解除锁定");
         });
         try { wm.addView(chip, p); } catch (Exception ignored) { return; }
@@ -3367,7 +3399,7 @@ public class OverlayService extends Service {
         cv.post(() -> {
             if (lyricUnlockChip != cv || lyricUnlockChipParams == null) return;
             try {
-                lyricUnlockChipParams.x = Math.max(0, host.x + host.width - cv.getWidth() - Ui.dp(this, 8));
+                lyricUnlockChipParams.x = Math.max(0, host.x + host.width - cv.getWidth() - Ui.dp(this, 4));
                 wm.updateViewLayout(cv, lyricUnlockChipParams);
             } catch (Exception ignored) { }
         });
@@ -3438,7 +3470,7 @@ public class OverlayService extends Service {
             changed = true;
         }
         if (p.height < mm[1]) {
-            p.height = Math.min(mm[1], (int) (sh() * 0.82f));
+            p.height = Math.min(mm[1], sh() - Ui.dp(this, 48));
             changed = true;
         }
         if (changed) {
@@ -4041,6 +4073,10 @@ public class OverlayService extends Service {
         if (autoCollapseRunnable != null) { handler.removeCallbacks(autoCollapseRunnable); autoCollapseRunnable = null; }
         hideQuickBalls(false);
         stopTick();
+        // 歌词浮窗 / 歌词条 / 解锁键也藏起来，避免挡二维码识别
+        if (musicWinRoot != null) { try { wm.removeView(musicWinRoot); } catch (Exception ignored) {} }
+        if (musicBarView != null) { try { wm.removeView(musicBarView); } catch (Exception ignored) {} }
+        if (lyricUnlockChip != null) { try { wm.removeView(lyricUnlockChip); } catch (Exception ignored) {} }
         heightScanning = true;
     }
 
@@ -4053,6 +4089,10 @@ public class OverlayService extends Service {
         overlaysHidden = false;
         heightScanning = false;
         syncQuickBalls();
+        // 识别结束后把歌词浮窗 / 歌词条 / 解锁键放回原位
+        if (musicWinRoot != null && musicWinParams != null) { try { wm.addView(musicWinRoot, musicWinParams); } catch (Exception ignored) {} }
+        if (musicBarView != null && musicBarParams != null) { try { wm.addView(musicBarView, musicBarParams); } catch (Exception ignored) {} }
+        if (lyricUnlockChip != null && lyricUnlockChipParams != null) { try { wm.addView(lyricUnlockChip, lyricUnlockChipParams); } catch (Exception ignored) {} }
         if (wasExpandedBeforeHide) {
             wasExpandedBeforeHide = false;
             if (!expanded) expand(); else refreshContent();

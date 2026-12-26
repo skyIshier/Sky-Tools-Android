@@ -625,6 +625,16 @@ public class MainActivity extends Activity {
             clp.setMargins(Ui.dp(this, 2), 0, Ui.dp(this, 2), 0);
             weekRow.addView(cell, clp);
         }
+        // 最后一行不满 7 格时补空位：格子不再被拉伸、日期与星期对齐
+        int usedSlots = (firstDow + dim) % 7;
+        if (usedSlots != 0 && weekRow != null) {
+            for (int k = usedSlots; k < 7; k++) {
+                View pad = new View(this);
+                LinearLayout.LayoutParams plp = new LinearLayout.LayoutParams(0, cellH, 1);
+                plp.setMargins(Ui.dp(this, 2), 0, Ui.dp(this, 2), 0);
+                weekRow.addView(pad, plp);
+            }
+        }
         col.addView(Ui.vspace(this, 8));
         col.addView(CalendarKit.legend(this));
         col.addView(Ui.vspace(this, 10));
