@@ -465,9 +465,9 @@ public class MusicTab implements Bus.Listener {
                 acts.addView(Ui.iconBtn(act, R.drawable.ic_play, "播放全部", true, v -> playQueue(res, 0)),
                         new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1));
                 acts.addView(Ui.hspace(act, 8));
-                acts.addView(Ui.iconBtn(act, R.drawable.ic_music, "＋队列", false, v -> {
-                    for (Track x : res) Bus.appendQueue(x);
-                    toast("已把 " + res.size() + " 首加入队列末尾");
+                acts.addView(Ui.iconBtn(act, R.drawable.ic_music, "＋播放", false, v -> {
+                    playQueue(res, 0);
+                    toast("已加入队列并开始播放");
                 }), new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1));
                 host.addView(acts);
                 host.addView(Ui.vspace(act, 6));
@@ -531,9 +531,9 @@ public class MusicTab implements Bus.Listener {
                 acts.addView(Ui.iconBtn(act, R.drawable.ic_play, "播放全部", true, v -> playQueue(res, 0)),
                         new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1));
                 acts.addView(Ui.hspace(act, 8));
-                acts.addView(Ui.iconBtn(act, R.drawable.ic_music, "＋队列", false, v -> {
-                    for (Track x : res) Bus.appendQueue(x);
-                    toast("已把 " + res.size() + " 首加入队列末尾");
+                acts.addView(Ui.iconBtn(act, R.drawable.ic_music, "＋播放", false, v -> {
+                    playQueue(res, 0);
+                    toast("已加入队列并开始播放");
                 }), new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1));
                 host.addView(acts);
                 host.addView(Ui.vspace(act, 6));
