@@ -136,7 +136,6 @@ public class OverlayService extends Service {
     private int musicWinCur = -1;
     private String musicWinFor = "";
     private boolean musicWinChrome = false;
-    private int musicWinHBeforeChrome = 0;
     private TextView musicWinLockBtn = null;
     private boolean musicWinChromeBeforeLock = false;
     private View lyricUnlockChip = null;
@@ -2940,8 +2939,7 @@ public class OverlayService extends Service {
     private boolean showMusicLyricWindow() {
         if (musicWinView != null) return true;
         if (!android.provider.Settings.canDrawOverlays(this)) { toast("需要悬浮窗权限"); return false; }
-        LinearLayout host = new LinearLayout(this);
-        host.setOrientation(LinearLayout.VERTICAL);
+        FrameLayout host = new FrameLayout(this);
         android.graphics.drawable.GradientDrawable bg = new android.graphics.drawable.GradientDrawable();
         bg.setCornerRadius(Ui.dp(this, 22));
         bg.setColor(Color.TRANSPARENT); // 默认全透明，点一下出背景框+控制
@@ -2965,11 +2963,11 @@ public class OverlayService extends Service {
         head.addView(Ui.hspace(this, 6));
         head.addView(winChip("颜色", v -> showLyricColorPrompt()));
         head.addView(Ui.hspace(this, 6));
-        head.addView(winChip("锁定", v -> lockLyricWindow()));
-        head.addView(Ui.hspace(this, 6));
         head.addView(winChip("✕", v -> hideMusicLyricWindow()));
-        host.addView(head, new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+        // 右侧留出常驻锁定键的位置，不与其重叠
+        head.setPadding(0, 0, Ui.dp(this, 32), 0);
+        host.addView(head, new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.TOP));
         musicWinHead = head;
 
         musicWinScroll = new ScrollView(this);
@@ -2980,8 +2978,8 @@ public class OverlayService extends Service {
         musicWinList.setPadding(0, Ui.dp(this, 4), 0, Ui.dp(this, 4));
         musicWinScroll.addView(musicWinList, new FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
-        host.addView(musicWinScroll, new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f));
+        host.addView(musicWinScroll, new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
 
         // 播放控制行（点歌词出控制时显示）：上一首 / 播放暂停 / 下一首
         LinearLayout playRow = Ui.row(this);
@@ -3000,8 +2998,8 @@ public class OverlayService extends Service {
         playRow.addView(Ui.hspace(this, 18));
         playRow.addView(winRoundBtn(R.drawable.ic_next, v -> PlayerService.start(this, PlayerService.ACTION_NEXT)));
         playRow.setVisibility(View.GONE);
-        host.addView(playRow, new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+        host.addView(playRow, new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM));
 
         int sh0 = getResources().getDisplayMetrics().heightPixels;
         int w0 = com.sky.companion.music.MusicPrefs.getLyricWinW();
@@ -3104,29 +3102,14 @@ public class OverlayService extends Service {
     /** 点击歌词区域：背景框 + 控制条 出现/消失 */
     private void toggleWinChrome() { setWinChrome(!musicWinChrome); }
 
-    /** 统一的开/关框：高度跟无框状态走（开=至少容纳控制框；关=回到无框高度，不留空白） */
+    /** 统一的开/关框：覆盖式（控制条悬浮在歌词上），窗口大小和位置完全不变 */
     private void setWinChrome(boolean open) {
         if (musicWinParams == null || musicWinRoot == null) return;
-        if (open && !musicWinChrome) musicWinHBeforeChrome = musicWinParams.height;
         musicWinChrome = open;
         applyWinChrome();
-        int[] mm = winMinSize();
-        int target = musicWinParams.height;
-        if (open) {
-            if (target < mm[1]) target = mm[1];
-        } else {
-            int back = musicWinHBeforeChrome > 0 ? musicWinHBeforeChrome : target;
-            target = Math.max(mm[1], Math.min(back, sh() - Ui.dp(this, 48)));
-            musicWinHBeforeChrome = 0;
-        }
-        if (target != musicWinParams.height) {
-            musicWinParams.height = target;
-            try { wm.updateViewLayout(musicWinRoot, musicWinParams); } catch (Exception ignored) { }
-        }
-        ensureWinMinSize();
     }
 
-    /** 锁定：收起框并把高度收回无框状态（行数不变），原地留「解锁」 */
+    /** 锁定：收框，原地留「解锁」；窗口大小位置不动 */
     private void lockLyricWindow() {
         if (musicWinRoot == null) return;
         musicWinChromeBeforeLock = musicWinChrome;
@@ -3150,9 +3133,9 @@ public class OverlayService extends Service {
         }
         if (musicWinHead != null) musicWinHead.setVisibility(musicWinChrome ? View.VISIBLE : View.GONE);
         if (musicWinPlayRow != null) musicWinPlayRow.setVisibility(musicWinChrome ? View.VISIBLE : View.GONE);
-        // 常驻锁定键：框展开时隐藏（框内有「锁定」），无框且未锁定时显示
+        // 常驻锁定键：未锁定时始终显示（不管框开不开）；锁定后由「解锁」浮标顶替
         if (musicWinLockBtn != null)
-            musicWinLockBtn.setVisibility(musicWinChrome || com.sky.companion.music.MusicPrefs.getLyricLocked()
+            musicWinLockBtn.setVisibility(com.sky.companion.music.MusicPrefs.getLyricLocked()
                     ? View.GONE : View.VISIBLE);
     }
 
@@ -3180,7 +3163,6 @@ public class OverlayService extends Service {
                 case MotionEvent.ACTION_UP:
                     com.sky.companion.music.MusicPrefs.setLyricWinW(p.width);
                     com.sky.companion.music.MusicPrefs.setLyricWinH(p.height);
-                    musicWinHBeforeChrome = 0;
                     musicWinCur = -1;
                     updateMusicWindowHighlight();
                     return true;
@@ -3269,7 +3251,6 @@ public class OverlayService extends Service {
         }
         if (threeLineH <= 0) threeLineH = Ui.dp(this, 26) * 3;
         int minH = threeLineH + Ui.dp(this, 8) + Ui.dp(this, 4) * 2;
-        if (musicWinChrome) minH += winChromeHeight();
         minH = Math.max(minH, (int) (sh() * 0.12f));
         minH = Math.min(minH, sh() - Ui.dp(this, 48));
         return new int[]{minW, minH};
