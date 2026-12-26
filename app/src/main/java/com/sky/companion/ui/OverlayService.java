@@ -3122,7 +3122,8 @@ public class OverlayService extends Service {
 
     private void applyWinChrome() {
         if (musicWinView == null) return;
-        LinearLayout host = (LinearLayout) musicWinView;
+        // host 已改为 FrameLayout（覆盖式布局），不能强转 LinearLayout
+        View host = musicWinView;
         android.graphics.drawable.GradientDrawable bg = (android.graphics.drawable.GradientDrawable) host.getBackground();
         if (musicWinChrome) {
             bg.setColor(0xB8101216);
