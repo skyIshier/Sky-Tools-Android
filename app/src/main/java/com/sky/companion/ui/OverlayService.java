@@ -2688,16 +2688,6 @@ public class OverlayService extends Service {
         com.sky.companion.music.music.Track cur = com.sky.companion.music.Bus.getCurrent();
         int idx = com.sky.companion.music.Bus.getIndex();
 
-        // 正在播放
-        if (cur != null) {
-            col.addView(sectionLabelMusic("正在播放"));
-            LinearLayout row = Ui.row(this);
-            row.setPadding(Ui.dp(this, 4), Ui.dp(this, 4), Ui.dp(this, 4), Ui.dp(this, 4));
-            row.setBackground(Ui.round(this, Ui.blueSoft(this), 12));
-            addQueueRowContent(row, cur, true);
-            col.addView(row);
-        }
-
         // 下一首播放（手动排入，可删）
         if (!un.isEmpty()) {
             LinearLayout hh = Ui.row(this);
@@ -2723,36 +2713,39 @@ public class OverlayService extends Service {
                 }));
                 col.addView(row);
             }
+            col.addView(Ui.vspace(this, 4));
         }
 
-        // 队列（自动列表，可跳转可删）
+        // 完整队列：从头到尾全部显示（正在播放高亮置顶提示，不再隐藏 index 之前的歌）
         if (q.isEmpty()) {
             if (cur == null && un.isEmpty())
                 col.addView(Ui.tv(this, "队列为空 · 去搜索或发现挑歌", 12, Ui.ink2(this)));
             return col;
         }
-        col.addView(Ui.vspace(this, 4));
-        col.addView(sectionLabelMusic("队列 · " + q.size() + " 首"));
-        int start = Math.max(idx, 0) + (cur != null ? 1 : 0);
+        col.addView(sectionLabelMusic("队列 · " + q.size() + " 首" + (cur != null ? " · 正在播放第 " + (idx + 1) + " 首" : "")));
         int shown = 0;
-        for (int i2 = start; i2 < q.size() && shown < 40; i2++, shown++) {
+        for (int i2 = 0; i2 < q.size() && shown < 100; i2++, shown++) {
             final int pos = i2;
+            boolean isCur = i2 == idx;
             LinearLayout row = Ui.row(this);
             row.setPadding(Ui.dp(this, 4), Ui.dp(this, 4), Ui.dp(this, 4), Ui.dp(this, 4));
-            row.setBackground(Ui.pressable(this, Ui.round(this, Color.TRANSPARENT, 12), 12));
-            addQueueRowContent(row, q.get(i2), false);
+            row.setBackground(isCur
+                    ? Ui.round(this, Ui.blueSoft(this), 12)
+                    : Ui.pressable(this, Ui.round(this, Color.TRANSPARENT, 12), 12));
+            addQueueRowContent(row, q.get(i2), isCur);
+            // 正在播放的也能删：删掉后下一首顶上继续播（队列空则停止）
             row.addView(queueDelBtn(() -> {
-                if (com.sky.companion.music.Bus.removeQueueAt(pos)) refreshMusicInner();
-                else toast("不能删除正在播放的歌");
+                PlayerService ps = PlayerService.getInstance();
+                if (ps != null) ps.removeAndSkip(pos);
+                else com.sky.companion.music.Bus.removeQueueAt(pos);
+                refreshMusicInner();
             }));
-            final int jumpTo = i2;
             row.setOnClickListener(v -> {
                 PlayerService ps = PlayerService.getInstance();
-                if (ps != null) { ps.jumpTo(jumpTo); updateMusicLive(); }
+                if (ps != null && !isCur) { ps.jumpTo(pos); updateMusicLive(); }
             });
             col.addView(row);
         }
-        if (start >= q.size()) col.addView(Ui.tv(this, "后面没有了 · 播完按循环模式走", 10, Ui.ink2(this)));
         return col;
     }
 

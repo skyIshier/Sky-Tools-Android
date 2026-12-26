@@ -281,6 +281,15 @@ class PlayerService : Service() {
         loadCurrent()
     }
 
+    /** 删除队列第 [i] 首：删的是正在播的歌就跳到顶上来的那首继续播，队列空则停 */
+    fun removeAndSkip(i: Int) {
+        val wasCurrent = i == Bus.index
+        if (!Bus.removeQueueAt(i)) return
+        if (!wasCurrent) return
+        if (Bus.queue.isEmpty()) { stopAll(); return }
+        loadCurrent()
+    }
+
     /** 跳到队列里第 [i] 首 */
     fun jumpTo(i: Int) {
         if (i < 0 || i >= Bus.queue.size) return

@@ -50,14 +50,20 @@ object Bus {
         changed()
     }
 
-    /** 删除队列里第 [i] 首（不能删正在播放的）；删除后自动修正 index */
+    /** 删除队列里第 [i] 首（含正在播放的）；删除后自动修正 index（删当前歌时后一首顶上） */
     @JvmStatic fun removeQueueAt(i: Int): Boolean {
         val q = queue
-        if (i < 0 || i >= q.size || i == index) return false
+        if (i < 0 || i >= q.size) return false
+        val wasCurrent = i == index
         val nl = ArrayList(q)
         nl.removeAt(i)
         queue = nl
-        if (i < index) index--
+        index = when {
+            nl.isEmpty() -> -1
+            wasCurrent -> i.coerceIn(0, nl.size - 1)   // 后一首顶上（删最后一首则前一首顶上）
+            i < index -> index - 1
+            else -> index
+        }
         changed()
         return true
     }
