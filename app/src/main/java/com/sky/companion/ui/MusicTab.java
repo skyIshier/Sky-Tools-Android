@@ -462,13 +462,11 @@ public class MusicTab implements Bus.Listener {
                 }
                 if (res.isEmpty()) { host.addView(Ui.tv(act, "没有找到这位歌手的歌", 12, Ui.ink2(act))); return; }
                 LinearLayout acts = Ui.row(act);
-                acts.addView(Ui.iconBtn(act, R.drawable.ic_play, "播放全部", true, v -> playQueue(res, 0)),
+                acts.addView(Ui.iconBtn(act, R.drawable.ic_play, "立即播放", true, v -> playNow(res, 0)),
                         new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1));
                 acts.addView(Ui.hspace(act, 8));
-                acts.addView(Ui.iconBtn(act, R.drawable.ic_music, "＋播放", false, v -> {
-                    playQueue(res, 0);
-                    toast("已加入队列并开始播放");
-                }), new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1));
+                acts.addView(Ui.iconBtn(act, R.drawable.ic_music, "加入队列", false, v -> appendAll(res)),
+                        new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1));
                 host.addView(acts);
                 host.addView(Ui.vspace(act, 6));
                 ScrollView sv = new ScrollView(act);
@@ -528,13 +526,11 @@ public class MusicTab implements Bus.Listener {
                 host.addView(Ui.vspace(act, 6));
                 if (res.isEmpty()) { host.addView(Ui.tv(act, "专辑没有歌曲", 12, Ui.ink2(act))); return; }
                 LinearLayout acts = Ui.row(act);
-                acts.addView(Ui.iconBtn(act, R.drawable.ic_play, "播放全部", true, v -> playQueue(res, 0)),
+                acts.addView(Ui.iconBtn(act, R.drawable.ic_play, "立即播放", true, v -> playNow(res, 0)),
                         new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1));
                 acts.addView(Ui.hspace(act, 8));
-                acts.addView(Ui.iconBtn(act, R.drawable.ic_music, "＋播放", false, v -> {
-                    playQueue(res, 0);
-                    toast("已加入队列并开始播放");
-                }), new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1));
+                acts.addView(Ui.iconBtn(act, R.drawable.ic_music, "加入队列", false, v -> appendAll(res)),
+                        new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1));
                 host.addView(acts);
                 host.addView(Ui.vspace(act, 6));
                 ScrollView sv = new ScrollView(act);
@@ -598,6 +594,22 @@ public class MusicTab implements Bus.Listener {
                 }
             });
         }, "music-list-pls").start();
+    }
+
+    /** 立即播放：插到当前正在播的歌之后，从 index 首开始播（不打断队列其余部分） */
+    private void playNow(List<Track> tracks, int index) {
+        if (tracks.isEmpty()) return;
+        Bus.setPendingInsert(tracks, index);
+        PlayerService.start(act, PlayerService.ACTION_PLAY_QUEUE);
+    }
+
+    /** 加入队列：只追加到队尾，不打断当前播放；没在播时直接开 */
+    private void appendAll(List<Track> tracks) {
+        if (tracks.isEmpty()) return;
+        boolean idle = Bus.getQueue().isEmpty() || Bus.getState() == Bus.State.STOPPED;
+        if (idle) { playQueue(tracks, 0); return; }
+        for (Track x : tracks) Bus.appendQueue(x);
+        toast("已把 " + tracks.size() + " 首加到队列末尾");
     }
 
     private void playQueue(List<Track> tracks, int index) {

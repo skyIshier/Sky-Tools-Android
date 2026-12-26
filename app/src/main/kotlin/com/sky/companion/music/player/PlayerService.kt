@@ -111,8 +111,14 @@ class PlayerService : Service() {
             ACTION_PLAY_QUEUE -> Bus.pendingPlay?.let { (q, i) ->
                 Bus.pendingPlay = null
                 val append = Bus.pendingAppend
+                val insert = Bus.pendingInsert
                 Bus.pendingAppend = false
-                if (append) appendAndPlay(q, i) else playQueue(q, i)
+                Bus.pendingInsert = false
+                when {
+                    insert -> insertAndPlay(q, i)
+                    append -> appendAndPlay(q, i)
+                    else -> playQueue(q, i)
+                }
             }
             ACTION_PLAY_NEXT -> { /* 由 pendingNext 消费 */ }
             ACTION_TOGGLE -> playPause()
@@ -151,6 +157,34 @@ class PlayerService : Service() {
      * 追加列表到队列末尾再开始播放（不清空已有队列，也不清空「下一首播放」）。
      * 如果这组歌已经在队列里，则直接跳到它，不重复添加。
      */
+    /** 立即播放：把列表插到当前正在播的歌之后并从 index 开始播（正在播的专辑剩余部分排在新列表后面） */
+    fun insertAndPlay(tracks: List<Track>, index: Int) {
+        if (tracks.isEmpty()) return
+        val idx = index.coerceIn(0, tracks.size - 1)
+        val q = Bus.queue
+        if (q.isEmpty() || Bus.index < 0) { playQueue(tracks, idx); return }
+        val found = indexOfSublist(q, tracks)
+        if (found >= 0) {
+            Bus.index = (found + idx).coerceIn(0, q.size - 1)
+            loadCurrent()
+            return
+        }
+        // 去重后插入到当前歌之后
+        val exist = q.map { it.key }.toHashSet()
+        val fresh = tracks.filter { it.key !in exist }
+        if (fresh.isEmpty()) {
+            Bus.index = (q.indexOfFirst { it.key == tracks[idx].key }).takeIf { it >= 0 } ?: Bus.index
+            loadCurrent()
+            return
+        }
+        val insertAt = Bus.index + 1
+        val nq = q.toMutableList().apply { addAll(insertAt, fresh) }
+        Bus.queue = nq
+        val localIdx = fresh.indexOfFirst { it.key == tracks[idx].key }.takeIf { it >= 0 } ?: 0
+        Bus.index = (insertAt + localIdx).coerceIn(0, nq.size - 1)
+        loadCurrent()
+    }
+
     fun appendAndPlay(tracks: List<Track>, index: Int) {
         if (tracks.isEmpty()) return
         val idx = index.coerceIn(0, tracks.size - 1)

@@ -2097,16 +2097,14 @@ public class OverlayService extends Service {
             TextView name = Ui.tv(this, musicDiscoverPlaylist.getName(), 12, Ui.ink(this), Typeface.BOLD);
             name.setSingleLine(true);
             head.addView(name, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1));
-            LinearLayout all = Ui.iconBtn(this, R.drawable.ic_play, "全部", true, v ->
-                    playMusicList(musicDiscoverTracks, 0));
+            LinearLayout all = Ui.iconBtn(this, R.drawable.ic_play, "立即播放", true, v ->
+                    playMusicNow(musicDiscoverTracks, 0));
             all.setPadding(Ui.dp(this, 8), Ui.dp(this, 6), Ui.dp(this, 8), Ui.dp(this, 6));
             head.addView(all);
             head.addView(Ui.hspace(this, 6));
             if (!musicDiscoverTracks.isEmpty()) {
-                LinearLayout append = Ui.iconBtn(this, R.drawable.ic_music, "＋播放", false, v -> {
-                    playMusicList(musicDiscoverTracks, 0);
-                    toast("已加入队列并开始播放");
-                });
+                LinearLayout append = Ui.iconBtn(this, R.drawable.ic_music, "加入队列", false, v ->
+                        appendMusicList(musicDiscoverTracks));
                 append.setPadding(Ui.dp(this, 8), Ui.dp(this, 6), Ui.dp(this, 8), Ui.dp(this, 6));
                 head.addView(append);
             }
@@ -2520,15 +2518,14 @@ public class OverlayService extends Service {
                 box.removeAllViews();
                 if (res.isEmpty()) { box.addView(Ui.tv(this, "没有找到这位歌手的歌", 11, Ui.ink2(this))); return; }
                 LinearLayout acts = Ui.row(this);
-                acts.addView(Ui.iconBtn(this, R.drawable.ic_play, "全部播放", true, v -> {
+                acts.addView(Ui.iconBtn(this, R.drawable.ic_play, "立即播放", true, v -> {
                     dismissPrompt();
-                    playMusicList(res, 0);
+                    playMusicNow(res, 0);
                 }), new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1));
                 acts.addView(Ui.hspace(this, 6));
-                acts.addView(Ui.iconBtn(this, R.drawable.ic_music, "＋播放", false, v -> {
+                acts.addView(Ui.iconBtn(this, R.drawable.ic_music, "加入队列", false, v -> {
                     dismissPrompt();
-                    playMusicList(res, 0);
-                    toast("已加入队列并开始播放");
+                    appendMusicList(res);
                 }), new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1));
                 box.addView(acts);
                 box.addView(Ui.vspace(this, 6));
@@ -2575,15 +2572,14 @@ public class OverlayService extends Service {
                 box.removeAllViews();
                 if (res.isEmpty()) { box.addView(Ui.tv(this, "专辑没有歌曲", 11, Ui.ink2(this))); return; }
                 LinearLayout acts = Ui.row(this);
-                acts.addView(Ui.iconBtn(this, R.drawable.ic_play, "全部播放", true, v -> {
+                acts.addView(Ui.iconBtn(this, R.drawable.ic_play, "立即播放", true, v -> {
                     dismissPrompt();
-                    playMusicList(res, 0);
+                    playMusicNow(res, 0);
                 }), new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1));
                 acts.addView(Ui.hspace(this, 6));
-                acts.addView(Ui.iconBtn(this, R.drawable.ic_music, "＋播放", false, v -> {
+                acts.addView(Ui.iconBtn(this, R.drawable.ic_music, "加入队列", false, v -> {
                     dismissPrompt();
-                    playMusicList(res, 0);
-                    toast("已加入队列并开始播放");
+                    appendMusicList(res);
                 }), new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1));
                 box.addView(acts);
                 box.addView(Ui.vspace(this, 6));
@@ -2652,6 +2648,26 @@ public class OverlayService extends Service {
                 box.addView(cancel);
             });
         }, "music-list-pls").start();
+    }
+
+    /** 立即播放：插到当前正在播的歌之后，从 idx 开始播 */
+    private void playMusicNow(java.util.List<com.sky.companion.music.music.Track> list, int idx) {
+        if (list.isEmpty() || idx < 0 || idx >= list.size()) return;
+        onInputFocusLost();
+        com.sky.companion.music.Bus.setPendingInsert(list, idx);
+        PlayerService.start(this, PlayerService.ACTION_PLAY_QUEUE);
+        updateMusicLive();
+    }
+
+    /** 加入队列：只追加到队尾，不打断当前播放；没在播时直接开 */
+    private void appendMusicList(java.util.List<com.sky.companion.music.music.Track> list) {
+        if (list.isEmpty()) return;
+        boolean idle = com.sky.companion.music.Bus.getQueue().isEmpty()
+                || com.sky.companion.music.Bus.getState() == com.sky.companion.music.Bus.State.STOPPED;
+        if (idle) { playMusicList(list, 0); return; }
+        for (com.sky.companion.music.music.Track t : list)
+            com.sky.companion.music.Bus.appendQueue(t);
+        toast("已把 " + list.size() + " 首加到队列末尾");
     }
 
     private void playMusicList(java.util.List<com.sky.companion.music.music.Track> list, int idx) {
@@ -3191,23 +3207,26 @@ public class OverlayService extends Service {
         minW = Math.min(minW, (int) (sw() * 0.96f));
 
         int contentW = Math.max(Ui.dp(this, 40), minW - Ui.dp(this, 14) * 2 - Ui.dp(this, 4));
-        // 每句（含换行、翻译、间隔）的最大高度
-        int maxLineH = 0;
-        if (L != null) {
-            for (com.sky.companion.music.lyrics.LyricLine ln : L.getLines()) {
-                int hBase = wrappedTextHeight(ln.getText(), baseSp, contentW);
-                int hHi = wrappedTextHeight(ln.getText(), hiSp, contentW);
-                int h = Math.max(hBase, hHi);
+        // 按"上一句 + 当前句 + 下一句"的实际高度算三句（不是最大句×3，
+        // 否则普通句子矮时能塞进 4~5 句）。当前句按高亮字号算。
+        int threeLineH = 0;
+        if (L != null && !L.getLines().isEmpty()) {
+            int idx = Math.max(L.indexAt(com.sky.companion.music.Bus.livePosition()), 0);
+            int from = Math.max(0, idx - 1);
+            int to = Math.min(L.getLines().size() - 1, idx + 1);
+            for (int i = from; i <= to; i++) {
+                com.sky.companion.music.lyrics.LyricLine ln = L.getLines().get(i);
+                int h = Math.max(wrappedTextHeight(ln.getText(), baseSp, contentW),
+                        wrappedTextHeight(ln.getText(), hiSp, contentW));
                 if (ln.getTranslation() != null && !ln.getTranslation().isEmpty()) {
                     h += Ui.dp(this, 2) + wrappedTextHeight(ln.getTranslation(), transSp, contentW);
                 }
                 h += Ui.dp(this, 6); // 与下一句的间隔
-                maxLineH = Math.max(maxLineH, h);
+                threeLineH += h;
             }
         }
-        if (maxLineH <= 0) maxLineH = Ui.dp(this, 26);
-        // 三句完整显示：当前句居中，上一句和下一句都完整可见
-        int minH = maxLineH * 3 + Ui.dp(this, 8) + Ui.dp(this, 4) * 2;
+        if (threeLineH <= 0) threeLineH = Ui.dp(this, 26) * 3;
+        int minH = threeLineH + Ui.dp(this, 8) + Ui.dp(this, 4) * 2;
         if (musicWinChrome) minH += winChromeHeight();
         minH = Math.max(minH, (int) (sh() * 0.12f));
         minH = Math.min(minH, (int) (sh() * 0.82f));
