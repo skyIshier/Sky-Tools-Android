@@ -40,14 +40,17 @@ public class BlackholeVpnService extends VpnService {
             tun = b.establish();
             if (tun == null) {
                 NetBlackhole.running = false;
+                NetBlackhole.notifyChanged(this);
                 try { Toast.makeText(this, "断网建立失败（可能被其他 VPN 占用）", Toast.LENGTH_LONG).show(); } catch (Exception ignored) { }
                 stopSelf();
                 return START_NOT_STICKY;
             }
             NetBlackhole.running = true;
+            NetBlackhole.notifyChanged(this);
             // 不读 tun：所有进来的包堆积后自然丢弃 = 丢包断网
         } catch (Throwable t) {
             NetBlackhole.running = false;
+            NetBlackhole.notifyChanged(this);
             stopTun();
             stopSelf();
         }
@@ -57,12 +60,14 @@ public class BlackholeVpnService extends VpnService {
     @Override public void onRevoke() {
         // 用户在系统设置里断开 / 其他 VPN 抢占
         NetBlackhole.running = false;
+        NetBlackhole.notifyChanged(this);
         stopTun();
         stopSelf();
     }
 
     @Override public void onDestroy() {
         NetBlackhole.running = false;
+        NetBlackhole.notifyChanged(this);
         stopTun();
         super.onDestroy();
     }

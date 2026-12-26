@@ -96,6 +96,7 @@ public class MainActivity extends Activity {
         super.onCreate(savedInstanceState);
         settings = Prefs.settings(this);
         buildRoot();
+        try { com.sky.companion.core.KeepAwake.apply(this); } catch (Throwable ignored) { }
         // first-launch notice (obfuscated + verified, see OpenGuard)
         com.sky.companion.core.OpenGuard.showIfNeeded(this);
         String openTab = getIntent() == null ? null : getIntent().getStringExtra("open_tab");
@@ -117,6 +118,7 @@ public class MainActivity extends Activity {
                     if (sig.equals(overlayStateSig)) return; // no visible change → no rebuild
                     overlayStateSig = sig;
                 }
+                try { com.sky.companion.core.KeepAwake.apply(MainActivity.this); } catch (Throwable ignored) { }
                 buildRoot();
             }
         };
@@ -124,6 +126,7 @@ public class MainActivity extends Activity {
             IntentFilter f = new IntentFilter("com.sky.companion.REFRESH");
             f.addAction("com.sky.companion.MAIN_REFRESH");
             f.addAction("com.sky.companion.OVERLAY_STATE");
+            f.addAction(com.sky.companion.core.NetBlackhole.ACTION_STATE);
             if (Build.VERSION.SDK_INT >= 33) registerReceiver(refreshReceiver, f, Context.RECEIVER_NOT_EXPORTED);
             else registerReceiver(refreshReceiver, f);
         } catch (Exception ignored) {}
@@ -141,6 +144,7 @@ public class MainActivity extends Activity {
     @Override protected void onResume() {
         super.onResume();
         settings = Prefs.settings(this);
+        try { com.sky.companion.core.KeepAwake.apply(this); } catch (Throwable ignored) { }
         handler.removeCallbacks(miniClock);
         handler.post(miniClock);
     }
@@ -429,8 +433,9 @@ public class MainActivity extends Activity {
         netCard.addView(Ui.iconTextRow(this, R.drawable.ic_netoff, "断网 · 丢包模式", Ui.ink(this), 16));
         netCard.addView(Ui.tv(this, "一键把全部流量丢进黑洞（等同拔网线，不关数据开关）；本 App 不受影响。", 11, Ui.ink2(this)));
         netCard.addView(Ui.vspace(this, 10));
-        netCard.addView(Ui.iconBtn(this, R.drawable.ic_netoff,
-                NetBlackhole.running ? "恢复联网" : "开始断网",
+        netCard.addView(Ui.iconBtn(this,
+                NetBlackhole.running ? R.drawable.ic_pause : R.drawable.ic_netoff,
+                NetBlackhole.running ? "暂停断网（恢复联网）" : "开始断网",
                 !NetBlackhole.running,
                 v -> {
                     boolean on = NetBlackhole.toggleWithConsent(this, REQ_VPN);
@@ -442,8 +447,14 @@ public class MainActivity extends Activity {
                     selectTab(currentTab);
                 }));
         netCard.addView(Ui.vspace(this, 6));
-        netCard.addView(Ui.tv(this, NetBlackhole.running ? "状态：已断网（丢包中）" : "状态：未开启", 10,
+        LinearLayout netStatus = Ui.row(this);
+        View dot = new View(this);
+        dot.setBackground(Ui.circle(NetBlackhole.running ? Ui.orange(this) : Ui.ink2(this)));
+        netStatus.addView(dot, new LinearLayout.LayoutParams(Ui.dp(this, 8), Ui.dp(this, 8)));
+        netStatus.addView(Ui.hspace(this, 6));
+        netStatus.addView(Ui.tv(this, NetBlackhole.running ? "状态：已断网（丢包中）· 点击上方按钮暂停" : "状态：未开启", 10,
                 NetBlackhole.running ? Ui.orange(this) : Ui.ink2(this)));
+        netCard.addView(netStatus);
         col.addView(netCard);
         col.addView(Ui.vspace(this, 12));
 
@@ -1244,6 +1255,16 @@ public class MainActivity extends Activity {
         } catch (Exception e) { heightStatus = "解析失败：" + e.getMessage(); }
     }
 
+    /** 防熄屏开关：设置 + 立即生效（主界面窗口 + 悬浮窗窗口 + WakeLock） */
+    private void toggleKeepAwake() {
+        settings.keepAwake = !settings.keepAwake;
+        Prefs.saveSettings(this, settings);
+        com.sky.companion.core.KeepAwake.apply(this);
+        try { sendBroadcast(new Intent("com.sky.companion.OVERLAY_REFRESH")); } catch (Exception ignored) {}
+        Toast.makeText(this, settings.keepAwake ? "防熄屏已开启" : "防熄屏已关闭", Toast.LENGTH_SHORT).show();
+        buildRoot();
+    }
+
     // ---------------- SETTINGS ----------------
     private View buildSettings() {
         LinearLayout col = Ui.col(this);
@@ -1259,6 +1280,7 @@ public class MainActivity extends Activity {
         }));
         perm.addView(settingRow(R.drawable.ic_layers, "悬浮窗开关", overlayToggleSub(), this::toggleOverlay));
         perm.addView(settingRow(R.drawable.ic_refresh, "忽略电池优化", "防止后台被清理", this::requestIgnoreBattery));
+        perm.addView(settingRow(R.drawable.ic_sunset, "防熄屏", settings.keepAwake ? "已开启 · 屏幕保持常亮" : "已关闭 · 点击开启", this::toggleKeepAwake));
         perm.addView(settingRow(R.drawable.ic_bell, "通知权限", Build.VERSION.SDK_INT >= 33 ? "Android 13+ 需要，用于前台服务" : "当前系统无需申请", this::requestNotificationPermissionIfNeeded));
         col.addView(perm);
         col.addView(Ui.vspace(this, 12));

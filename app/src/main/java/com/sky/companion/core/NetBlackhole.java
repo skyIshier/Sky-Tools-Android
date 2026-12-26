@@ -16,6 +16,13 @@ public final class NetBlackhole {
     /** 服务回调维护的真实运行状态 */
     public static volatile boolean running = false;
 
+    /** 状态广播：服务/开关改变 running 后通知主界面与悬浮窗刷新 */
+    public static final String ACTION_STATE = "com.sky.companion.NET_STATE";
+
+    public static void notifyChanged(Context c) {
+        try { c.sendBroadcast(new Intent(ACTION_STATE).setPackage(c.getPackageName())); } catch (Throwable ignored) { }
+    }
+
     /** 未授权时返回待确认的 Intent，已授权返回 null */
     public static Intent prepare(Context c) {
         try { return VpnService.prepare(c); } catch (Throwable t) { return Intent.class.cast(null); }
@@ -33,6 +40,7 @@ public final class NetBlackhole {
         try { c.startService(new Intent(c, BlackholeVpnService.class).setAction(BlackholeVpnService.ACTION_STOP)); }
         catch (Throwable ignored) { }
         running = false;
+        notifyChanged(c);
     }
 
     /**

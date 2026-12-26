@@ -220,10 +220,13 @@ public class OverlayService extends Service {
                 handler.post(() -> {
                     if (calibrating) return;
                     settings = Prefs.settings(OverlayService.this);
+                    applyKeepAwakeToWindows();
                     syncQuickBalls();
                     if (expanded) rebuildPanelChrome();
                     applyMainBallVisibility();
                     if (expanded) updateLive();
+                    if ("com.sky.companion.NET_STATE".equals(action) && expanded) refreshContent();
+                    if ("com.sky.companion.NET_STATE".equals(action)) updateNetBadges();
                 });
             }
         };
@@ -238,6 +241,7 @@ public class OverlayService extends Service {
             f.addAction("com.sky.companion.OVERLAY_REFRESH");
             f.addAction("com.sky.companion.HIDE_OVERLAY");
             f.addAction("com.sky.companion.SHOW_OVERLAY");
+            f.addAction(com.sky.companion.core.NetBlackhole.ACTION_STATE);
             IntentFilter tf = new IntentFilter(SkyAccessibilityService.ACTION_TOAST);
             if (Build.VERSION.SDK_INT >= 33) {
                 registerReceiver(refreshReceiver, f, Context.RECEIVER_NOT_EXPORTED);
@@ -353,11 +357,42 @@ public class OverlayService extends Service {
         return Build.VERSION.SDK_INT >= 26 ? WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY : WindowManager.LayoutParams.TYPE_PHONE;
     }
     private WindowManager.LayoutParams baseParams(int w, int h, boolean focusable) {
-        WindowManager.LayoutParams p = new WindowManager.LayoutParams(w, h, overlayType(),
-                (focusable ? 0 : WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE) | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+        int flags = (focusable ? 0 : WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE)
+                | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN;
+        if (settings != null && settings.keepAwake) flags |= WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON;
+        WindowManager.LayoutParams p = new WindowManager.LayoutParams(w, h, overlayType(), flags,
                 android.graphics.PixelFormat.TRANSLUCENT);
         p.gravity = Gravity.TOP | Gravity.START;
         return p;
+    }
+
+    /** 防熄屏开关切换后：刷新所有已存在窗口的 KEEP_SCREEN_ON 标志 */
+    private void applyKeepAwakeToWindows() {
+        try {
+            boolean on = settings != null && settings.keepAwake;
+            int add = WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON;
+            if (ballView != null && ballParams != null) {
+                if (on) ballParams.flags |= add; else ballParams.flags &= ~add;
+                try { wm.updateViewLayout(ballView, ballParams); } catch (Exception ignored) {}
+            }
+            if (panelView != null && panelParams != null) {
+                if (on) panelParams.flags |= add; else panelParams.flags &= ~add;
+                try { wm.updateViewLayout(panelView, panelParams); } catch (Exception ignored) {}
+            }
+            if (musicBarView != null && musicBarParams != null) {
+                if (on) musicBarParams.flags |= add; else musicBarParams.flags &= ~add;
+                try { wm.updateViewLayout(musicBarView, musicBarParams); } catch (Exception ignored) {}
+            }
+            if (musicWinRoot != null && musicWinParams != null) {
+                if (on) musicWinParams.flags |= add; else musicWinParams.flags &= ~add;
+                try { wm.updateViewLayout(musicWinRoot, musicWinParams); } catch (Exception ignored) {}
+            }
+            for (int i = 0; i < quickBallViews.size() && i < quickBallParams.size(); i++) {
+                WindowManager.LayoutParams qlp = quickBallParams.get(i);
+                if (on) qlp.flags |= add; else qlp.flags &= ~add;
+                try { wm.updateViewLayout(quickBallViews.get(i), qlp); } catch (Exception ignored) {}
+            }
+        } catch (Throwable ignored) { }
     }
 
     /** Liquid glass: cross-window backdrop blur (API 31+, graceful no-op otherwise). */
@@ -488,6 +523,16 @@ public class OverlayService extends Service {
             icon.setPadding(Ui.dp(this, 2), Ui.dp(this, 2), Ui.dp(this, 2), Ui.dp(this, 2));
         }
         root.addView(icon, ilp);
+        // 断网中：主球右上角红点提示
+        if (NetBlackhole.running) {
+            View dot = new View(this);
+            dot.setTag("netBadge");
+            dot.setBackground(Ui.circle(0xFFFF453A));
+            int d = Ui.dp(this, 10);
+            FrameLayout.LayoutParams dlp = new FrameLayout.LayoutParams(d, d);
+            dlp.gravity = Gravity.TOP | Gravity.END;
+            root.addView(dot, dlp);
+        }
         return root;
     }
 
@@ -1128,7 +1173,19 @@ public class OverlayService extends Service {
         netc.addView(Ui.vspace(this, 3));
         netc.addView(Ui.tv(this, "全部流量丢黑洞，本 App 不受影响；再点一下恢复。", 10, Ui.ink2(this)));
         netc.addView(Ui.vspace(this, 8));
-        netc.addView(Ui.iconBtn(this, R.drawable.ic_netoff, NetBlackhole.running ? "恢复联网" : "开始断网", !NetBlackhole.running, v -> toggleNetFromOverlay()));
+        netc.addView(Ui.iconBtn(this,
+                NetBlackhole.running ? R.drawable.ic_pause : R.drawable.ic_netoff,
+                NetBlackhole.running ? "暂停断网（恢复联网）" : "开始断网",
+                !NetBlackhole.running, v -> toggleNetFromOverlay()));
+        netc.addView(Ui.vspace(this, 4));
+        LinearLayout netRow = Ui.row(this);
+        View ndot = new View(this);
+        ndot.setBackground(Ui.circle(NetBlackhole.running ? Ui.orange(this) : Ui.ink2(this)));
+        netRow.addView(ndot, new LinearLayout.LayoutParams(Ui.dp(this, 7), Ui.dp(this, 7)));
+        netRow.addView(Ui.hspace(this, 5));
+        netRow.addView(Ui.tv(this, NetBlackhole.running ? "已断网（丢包中）" : "未开启", 10,
+                NetBlackhole.running ? Ui.orange(this) : Ui.ink2(this)));
+        netc.addView(netRow);
         col.addView(netc);
         col.addView(Ui.vspace(this, 10));
 
@@ -1837,13 +1894,15 @@ public class OverlayService extends Service {
         if (NetBlackhole.running) {
             NetBlackhole.stop(this);
             toast("已恢复联网");
-            refreshContent();
+            postNetState();
+            if (expanded) refreshContent();
             return;
         }
         if (NetBlackhole.prepare(this) == null) {
             NetBlackhole.start(this);
             toast("断网已开启（丢包模式）");
-            refreshContent();
+            postNetState();
+            if (expanded) refreshContent();
         } else {
             try {
                 startActivity(new Intent(this, MainActivity.class)
@@ -1852,6 +1911,46 @@ public class OverlayService extends Service {
                 collapse();
             } catch (Exception ignored) { }
         }
+    }
+
+    /** 通过 NetBlackhole 广播让主界面/悬浮窗同步状态，并刷新浮球提示 */
+    private void postNetState() {
+        try { sendBroadcast(new Intent(com.sky.companion.core.NetBlackhole.ACTION_STATE)); } catch (Exception ignored) { }
+        updateNetBadges();
+    }
+
+    /** 断网提示：主球右上角小红点 + 快捷浮球的「断网丢包」键变橙 */
+    private void updateNetBadges() {
+        try {
+            boolean on = NetBlackhole.running;
+            // 主球提示：在球上加红点（若当前有球）
+            if (ballView != null) {
+                View existing = ballView.findViewWithTag("netBadge");
+                if (on && existing == null) {
+                    View dot = new View(this);
+                    dot.setTag("netBadge");
+                    dot.setBackground(Ui.circle(0xFFFF453A));
+                    int d = Ui.dp(this, 10);
+                    FrameLayout.LayoutParams dlp = new FrameLayout.LayoutParams(d, d);
+                    dlp.gravity = Gravity.TOP | Gravity.END;
+                    ((FrameLayout) ballView).addView(dot, dlp);
+                } else if (!on && existing != null) {
+                    ((FrameLayout) ballView).removeView(existing);
+                }
+            }
+            // 快捷浮球：断网丢包球改成警告色
+            for (int i = 0; i < quickBallIds.size() && i < quickBallViews.size(); i++) {
+                if (!"net".equals(quickBallIds.get(i))) continue;
+                View root = quickBallViews.get(i);
+                if (root instanceof FrameLayout && ((FrameLayout) root).getChildAt(0) != null) {
+                    View circle = ((FrameLayout) root).getChildAt(0);
+                    GradientDrawable bg = new GradientDrawable(GradientDrawable.Orientation.TL_BR,
+                            on ? new int[]{0xFFFF9F0A, 0xFFE07A06, 0xFFB55F00} : quickBallColors());
+                    bg.setShape(GradientDrawable.OVAL);
+                    circle.setBackground(bg);
+                }
+            }
+        } catch (Throwable ignored) { }
     }
 
     private View buildMusicTab() {
@@ -4087,7 +4186,8 @@ public class OverlayService extends Service {
     /** Rebuild independent quick balls from persisted quick actions. */
     private String quickBallsSignature() {
         StringBuilder sb = new StringBuilder();
-        sb.append(Math.round(settings.quickBallSizeDp)).append('|').append(settings.quickBallStyle).append(';');
+        sb.append(Math.round(settings.quickBallSizeDp)).append('|').append(settings.quickBallStyle)
+          .append('|').append(NetBlackhole.running ? 1 : 0).append(';');
         for (Prefs.QuickAction qa : Prefs.quickActions(this)) {
             if (!qa.floating) continue;
             sb.append(qa.id).append('|').append(qa.icon).append('|')
@@ -4193,7 +4293,9 @@ public class OverlayService extends Service {
         int size = Ui.dp(this, settings.quickBallSizeDp);
         FrameLayout root = new FrameLayout(this);
         root.setElevation(Ui.dp(this, 6));
-        GradientDrawable bg = new GradientDrawable(GradientDrawable.Orientation.TL_BR, quickBallColors());
+        int[] colors = quickBallColors();
+        if ("net".equals(qa.kind) && NetBlackhole.running) colors = new int[]{0xFFFF9F0A, 0xFFE07A06, 0xFFB55F00};
+        GradientDrawable bg = new GradientDrawable(GradientDrawable.Orientation.TL_BR, colors);
         bg.setShape(GradientDrawable.OVAL);
         View circle = new View(this);
         circle.setBackground(bg);
@@ -4522,6 +4624,7 @@ public class OverlayService extends Service {
         app.addView(settingRow(R.drawable.ic_info, "背景图片", settings.bgImage == null || settings.bgImage.isEmpty() ? "未设置" : "已设置", this::showBackgroundDialog));
         app.addView(settingRow(R.drawable.ic_menu, "悬浮球图标", ballIconLabel(settings.ballIcon), this::showBallIconDialog));
         app.addView(settingRow(R.drawable.ic_layers, "悬浮球样式", ballStyleLabel(settings.ballStyle), this::showBallStyleDialog));
+        app.addView(settingRow(R.drawable.ic_sunset, "防熄屏", settings.keepAwake ? "已开启 · 屏幕保持常亮" : "已关闭 · 点击开启", this::toggleKeepAwake));
         col.addView(app);
         col.addView(Ui.vspace(this, 8));
 
@@ -4851,6 +4954,15 @@ public class OverlayService extends Service {
         showPrompt("悬浮球样式", box, null, "取消", null);
     }
 
+    private void toggleKeepAwake() {
+        settings.keepAwake = !settings.keepAwake;
+        Prefs.saveSettings(this, settings);
+        applyKeepAwakeToWindows();
+        try { sendBroadcast(new Intent("com.sky.companion.MAIN_REFRESH")); } catch (Exception ignored) {}
+        toast(settings.keepAwake ? "防熄屏已开启" : "防熄屏已关闭");
+        refreshContent();
+    }
+
     private void restartBallAndPanel() {
         if (expanded) rebuildPanelChrome();
         else showBall();
@@ -5159,7 +5271,23 @@ public class OverlayService extends Service {
                 .setInterpolator(new android.view.animation.DecelerateInterpolator(1.6f)).start();
         box.addView(Ui.tv(this, title, 15, Ui.ink(this), Typeface.BOLD));
         box.addView(Ui.vspace(this, 8));
-        box.addView(content);
+        // 内容包进 ScrollView：高度超限时可上下滑动（之前图标列表被裁且不能滚）
+        ScrollView contentScroll = new ScrollView(this);
+        contentScroll.setVerticalScrollBarEnabled(true);
+        contentScroll.addView(content, new ScrollView.LayoutParams(
+                ScrollView.LayoutParams.MATCH_PARENT, ScrollView.LayoutParams.WRAP_CONTENT));
+        LinearLayout.LayoutParams cslp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        box.addView(contentScroll, cslp);
+        // 限制最大高度（超出的内容上下滑动查看）
+        contentScroll.post(() -> {
+            int maxH = Math.max(Ui.dp(this, 200), (int) (sh() * 0.52f));
+            if (contentScroll.getHeight() > maxH) {
+                android.view.ViewGroup.LayoutParams lp2 = contentScroll.getLayoutParams();
+                lp2.height = maxH;
+                contentScroll.setLayoutParams(lp2);
+            }
+        });
         box.addView(Ui.vspace(this, 10));
         LinearLayout actions = Ui.row(this);
         actions.setGravity(Gravity.END);

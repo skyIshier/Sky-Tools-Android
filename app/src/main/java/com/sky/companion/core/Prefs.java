@@ -244,6 +244,7 @@ public final class Prefs {
         public float bgDim = 0.35f;
         public boolean bgMain = true;
         public boolean bgOverlay = true;
+        public boolean keepAwake = false;          // 防熄屏（保持屏幕常亮），默认关闭
     }
 
     private static Settings load(Context c) {
@@ -275,6 +276,7 @@ public final class Prefs {
             s.bgDim = (float) o.optDouble("bgDim", s.bgDim);
             s.bgMain = o.optBoolean("bgMain", s.bgMain);
             s.bgOverlay = o.optBoolean("bgOverlay", s.bgOverlay);
+            s.keepAwake = o.optBoolean("keepAwake", false);
             if (ver >= 4) {
                 s.autoCollapse = o.optBoolean("autoCollapse", false);
                 s.autoCollapseSec = o.optInt("autoCollapseSec", 10);
@@ -326,6 +328,7 @@ public final class Prefs {
         o.put("bgImage", s.bgImage);
         o.put("bgDim", s.bgDim);
         o.put("bgMain", s.bgMain); o.put("bgOverlay", s.bgOverlay);
+        o.put("keepAwake", s.keepAwake);
         return o;
     }
 

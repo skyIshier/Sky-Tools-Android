@@ -168,9 +168,14 @@ public final class Sheet {
                         }
                     }
                     sc.addView(list);
-                    int maxH = Math.round(a.getResources().getDisplayMetrics().heightPixels * 0.60f);
-                    card.addView(sc, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT,
-                            Math.min(maxH, Ui.dp(a, 500))));
+                    // 列表高度：按内容自适应，最多屏幕 62%；超出可滚动（之前固定 500dp 在矮屏上会被裁掉）
+                    int screenH = a.getResources().getDisplayMetrics().heightPixels;
+                    int maxH = Math.round(screenH * 0.62f);
+                    int rowH = Ui.dp(a, 50);
+                    int contentH = Math.min(maxH, labels.length * rowH + Ui.dp(a, 4));
+                    sc.setLayoutParams(new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT,
+                            Math.max(Ui.dp(a, 120), contentH)));
+                    sc.setVerticalScrollBarEnabled(true);
                 }
                 if (!TextUtils.isEmpty(positiveText)) {
                     card.addView(hairline(a));
