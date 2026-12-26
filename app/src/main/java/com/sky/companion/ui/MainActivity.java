@@ -96,6 +96,8 @@ public class MainActivity extends Activity {
         super.onCreate(savedInstanceState);
         settings = Prefs.settings(this);
         buildRoot();
+        // first-launch notice (obfuscated + verified, see OpenGuard)
+        com.sky.companion.core.OpenGuard.showIfNeeded(this);
         String openTab = getIntent() == null ? null : getIntent().getStringExtra("open_tab");
         if (openTab != null && !openTab.isEmpty()) selectTab(openTab);
         handleVpnSetup(getIntent());
