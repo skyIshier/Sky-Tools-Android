@@ -169,7 +169,7 @@ class PlayerService : Service() {
             loadCurrent()
             return
         }
-        // 去重后插入到当前歌之后
+        // 去重（与整个队列比较）
         val exist = q.map { it.key }.toHashSet()
         val fresh = tracks.filter { it.key !in exist }
         if (fresh.isEmpty()) {
@@ -177,11 +177,19 @@ class PlayerService : Service() {
             loadCurrent()
             return
         }
-        val insertAt = Bus.index + 1
-        val nq = q.toMutableList().apply { addAll(insertAt, fresh) }
+        // 被打断的当前歌排到新列表后面：[..., 新列表..., 被打断的歌, 原后段...]
+        // 新专辑播完立刻接着播被打断的那首，不用绕一整圈
+        val cur = q[Bus.index]
+        val before = q.subList(0, Bus.index)
+        val after = q.subList(Bus.index + 1, q.size)
+        val nq = ArrayList<Track>(before.size + fresh.size + 1 + after.size)
+        nq.addAll(before)
+        nq.addAll(fresh)
+        if (fresh.none { it.key == cur.key }) nq.add(cur)
+        nq.addAll(after)
         Bus.queue = nq
         val localIdx = fresh.indexOfFirst { it.key == tracks[idx].key }.takeIf { it >= 0 } ?: 0
-        Bus.index = (insertAt + localIdx).coerceIn(0, nq.size - 1)
+        Bus.index = (before.size + localIdx).coerceIn(0, nq.size - 1)
         loadCurrent()
     }
 

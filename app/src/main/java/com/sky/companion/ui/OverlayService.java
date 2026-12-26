@@ -535,12 +535,12 @@ public class OverlayService extends Service {
     private void applyPanelGeometry(boolean resetPos) {
         int w = calcPanelWidth(), h = calcPanelHeight();
         panelParams.width = w; panelParams.height = h;
-        if (resetPos || settings.panelX < 0 || settings.panelY < 0) {
+        if (resetPos || settings.panelX <= -1f || settings.panelY < 0) {
             panelParams.x = landscape() ? Ui.dp(this, 12) : (sw() - w) / 2;
             panelParams.y = Math.max(Ui.dp(this, 14), (int) (sh() * (landscape() ? 0.05 : 0.07)));
         } else {
-            panelParams.x = clamp((int) (settings.panelX * sw()), 0, Math.max(0, sw() - w));
-            panelParams.y = clamp((int) (settings.panelY * sh()), 0, Math.max(0, sh() - h));
+            panelParams.x = clampPanelX((int) (settings.panelX * sw()));
+            panelParams.y = clampPanelY((int) (settings.panelY * sh()));
         }
     }
 
@@ -690,6 +690,21 @@ public class OverlayService extends Service {
         return windowRoot;
     }
 
+    /** 面板横向钳制：允许滑出屏幕，但左右至少各留 64dp 可见（保证拖得回来） */
+    private int clampPanelX(int x) {
+        int vis = Ui.dp(this, 64);
+        int min = Math.min(0, vis - panelParams.width);
+        int max = Math.max(min, sw() - vis);
+        return Math.max(min, Math.min(max, x));
+    }
+
+    /** 面板纵向钳制：不越过屏幕顶部，底部至少留 64dp 可见 */
+    private int clampPanelY(int y) {
+        int vis = Ui.dp(this, 64);
+        int max = Math.max(0, sh() - vis);
+        return Math.max(0, Math.min(max, y));
+    }
+
     private void attachPanelDrag(View v) {
         v.setOnTouchListener(new View.OnTouchListener() {
             @Override public boolean onTouch(View view, MotionEvent e) {
@@ -703,8 +718,8 @@ public class OverlayService extends Service {
                         float dx = e.getRawX() - downX, dy = e.getRawY() - downY;
                         if (Math.abs(dx) > 4 || Math.abs(dy) > 4) dragging = true;
                         if (dragging) {
-                            panelParams.x = clamp(startX + (int) dx, 0, Math.max(0, sw() - panelParams.width));
-                            panelParams.y = clamp(startY + (int) dy, 0, Math.max(0, sh() - panelParams.height));
+                            panelParams.x = clampPanelX(startX + (int) dx);
+                            panelParams.y = clampPanelY(startY + (int) dy);
                             try { wm.updateViewLayout(panelView, panelParams); } catch (Exception ignored) {}
                         }
                         return true;
@@ -740,8 +755,8 @@ public class OverlayService extends Service {
                         int w = clamp(startX + (int) dx, Math.min(minW, maxW), maxW);
                         int h = clamp(startY + (int) dy, Math.min(minH, maxH), maxH);
                         panelParams.width = w; panelParams.height = h;
-                        if (panelParams.x + w > sw()) panelParams.x = Math.max(0, sw() - w);
-                        if (panelParams.y + h > sh()) panelParams.y = Math.max(0, sh() - h);
+                        panelParams.x = clampPanelX(panelParams.x);
+                        panelParams.y = clampPanelY(panelParams.y);
                         try { wm.updateViewLayout(panelView, panelParams); } catch (Exception ignored) {}
                         return true;
                     }
@@ -3242,8 +3257,9 @@ public class OverlayService extends Service {
                     float dx = e.getRawX() - downX[0], dy = e.getRawY() - downY[0];
                     if (!moved[0] && (Math.abs(dx) > slop || Math.abs(dy) > slop)) moved[0] = true;
                     if (moved[0]) {
-                        p.x = startX[0] + (int) dx;
-                        p.y = Math.max(0, startY[0] + (int) dy);
+                        int vis = Ui.dp(OverlayService.this, 48);
+                        p.x = Math.max(vis - p.width, Math.min(sw() - vis, startX[0] + (int) dx));
+                        p.y = Math.max(0, Math.min(sh() - vis, startY[0] + (int) dy));
                         try { wm.updateViewLayout(musicWinRoot, p); } catch (Exception ignored) { }
                     }
                     return true;
@@ -3545,8 +3561,9 @@ public class OverlayService extends Service {
                     float dx = e.getRawX() - downX[0], dy = e.getRawY() - downY[0];
                     if (!moved[0] && (Math.abs(dx) > slop || Math.abs(dy) > slop)) moved[0] = true;
                     if (moved[0]) {
-                        p.x = startX[0] + (int) dx;
-                        p.y = Math.max(0, startY[0] + (int) dy);
+                        int vis = Ui.dp(OverlayService.this, 48);
+                        p.x = Math.max(vis - p.width, Math.min(sw() - vis, startX[0] + (int) dx));
+                        p.y = Math.max(0, Math.min(sh() - vis, startY[0] + (int) dy));
                         try { wm.updateViewLayout(view, p); } catch (Exception ignored) { }
                     }
                     return true;
@@ -5236,9 +5253,9 @@ public class OverlayService extends Service {
         if (expanded && panelView != null && panelParams != null) {
             panelParams.width = calcPanelWidth();
             panelParams.height = calcPanelHeight();
-            if (settings.panelX >= 0 && settings.panelY >= 0) {
-                panelParams.x = clamp((int) (settings.panelX * sw()), 0, Math.max(0, sw() - panelParams.width));
-                panelParams.y = clamp((int) (settings.panelY * sh()), 0, Math.max(0, sh() - panelParams.height));
+            if (settings.panelX > -1f && settings.panelY >= 0) {
+                panelParams.x = clampPanelX((int) (settings.panelX * sw()));
+                panelParams.y = clampPanelY((int) (settings.panelY * sh()));
             } else {
                 panelParams.x = landscape() ? Ui.dp(this, 12) : (sw() - panelParams.width) / 2;
                 panelParams.y = Math.max(Ui.dp(this, 14), (int) (sh() * (landscape() ? 0.05 : 0.07)));
