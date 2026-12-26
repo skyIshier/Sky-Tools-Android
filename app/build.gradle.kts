@@ -12,8 +12,8 @@ android {
         applicationId = "com.sky.companion"
         minSdk = 26
         targetSdk = 34
-        versionCode = 60
-        versionName = "1.27.0"
+        versionCode = 61
+        versionName = "1.27.1"
     }
 
     compileOptions {

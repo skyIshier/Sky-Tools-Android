@@ -168,6 +168,18 @@ public final class OpenGuard {
         return Arrays.copyOf(h, 16);
     }
 
+    /**
+     * The acknowledgement token binds the notice to this exact installation:
+     * lastUpdateTime changes on reinstall/update and versionCode changes on
+     * update, so both re-trigger the notice. Within the same install the token
+     * matches and the notice stays hidden.
+     */
+    private static String token(Context c) throws Exception {
+        PackageInfo pi = c.getPackageManager().getPackageInfo(c.getPackageName(), 0);
+        long ver = android.os.Build.VERSION.SDK_INT >= 28 ? pi.getLongVersionCode() : pi.versionCode;
+        return TAG_ACK + "|" + pi.lastUpdateTime + "|" + ver;
+    }
+
     private static boolean markerOk(Context c) {
         try {
             String v = c.getSharedPreferences(prefsName(c), Context.MODE_PRIVATE)
@@ -177,7 +189,7 @@ public final class OpenGuard {
             ci.init(Cipher.DECRYPT_MODE, new SecretKeySpec(key(c), "AES"),
                     new IvParameterSpec(new byte[16]));
             String out = new String(ci.doFinal(fromHex(v)), StandardCharsets.UTF_8);
-            return TAG_ACK.equals(out);
+            return token(c).equals(out);
         } catch (Throwable t) {
             return false;
         }
@@ -188,7 +200,7 @@ public final class OpenGuard {
             Cipher ci = Cipher.getInstance("AES/CBC/PKCS5Padding");
             ci.init(Cipher.ENCRYPT_MODE, new SecretKeySpec(key(c), "AES"),
                     new IvParameterSpec(new byte[16]));
-            String v = hex(ci.doFinal(TAG_ACK.getBytes(StandardCharsets.UTF_8)));
+            String v = hex(ci.doFinal(token(c).getBytes(StandardCharsets.UTF_8)));
             c.getSharedPreferences(prefsName(c), Context.MODE_PRIVATE)
                     .edit().putString(d(K2, K2_SEED), v).apply();
         } catch (Throwable ignored) { }
