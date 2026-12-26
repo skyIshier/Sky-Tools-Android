@@ -128,7 +128,6 @@ public class OverlayService extends Service {
     private View musicWinHead = null;
     private View musicWinPlayRow = null;
     private ImageView musicWinPlayIcon = null;
-    private int musicWinUserH = 0;
     private WindowManager.LayoutParams musicWinParams = null;
     private ScrollView musicWinScroll = null;
     private LinearLayout musicWinList = null;
@@ -2996,8 +2995,6 @@ public class OverlayService extends Service {
         musicWinFor = "";
         musicWinCur = -1;
         musicWinChrome = false;
-        musicWinUserH = com.sky.companion.music.MusicPrefs.getLyricWinH();
-        if (musicWinUserH <= 0) musicWinUserH = h0;
         // 拖拽/点击挂在歌词区域，标题行控制按钮保持可点；右下角手柄负责缩放
         attachWinDrag(musicWinScroll, p);
         attachWinResize(musicWinGrip, p);
@@ -3057,20 +3054,8 @@ public class OverlayService extends Service {
 
     /** 点击歌词区域：背景框 + 控制条 出现/消失 */
     private void toggleWinChrome() {
-        boolean opening = !musicWinChrome;
-        musicWinChrome = opening;
+        musicWinChrome = !musicWinChrome;
         applyWinChrome();
-        if (!opening && musicWinParams != null && musicWinRoot != null) {
-            // 收起控制后回到用户拖出来的高度（不留下控制条撑大的空白），且不低于两句歌词的最小高度
-            int[] mm = winMinSize();
-            int target = musicWinUserH > 0 ? musicWinUserH : musicWinParams.height;
-            int h = Math.max(mm[1], Math.min(target, (int) (sh() * 0.82f)));
-            if (h != musicWinParams.height) {
-                musicWinParams.height = h;
-                try { wm.updateViewLayout(musicWinRoot, musicWinParams); } catch (Exception ignored) { }
-            }
-        }
-        ensureWinMinSize();
     }
 
     private void applyWinChrome() {
@@ -3112,7 +3097,6 @@ public class OverlayService extends Service {
                 case MotionEvent.ACTION_UP:
                     com.sky.companion.music.MusicPrefs.setLyricWinW(p.width);
                     com.sky.companion.music.MusicPrefs.setLyricWinH(p.height);
-                    musicWinUserH = p.height;
                     toast("浮窗 " + (p.width * 100 / Math.max(1, sw())) + "% 宽 · 已记住");
                     return true;
                 default:
@@ -3148,20 +3132,11 @@ public class OverlayService extends Service {
         int pad = Ui.dp(this, 14) * 2 + Ui.dp(this, 6);
         int minW = Math.min((int) (sw() * 0.96f), Math.max((int) (sw() * 0.4f), maxLineW + pad));
         minW = Math.max(minW, Math.min(Ui.dp(this, 250), (int) (sw() * 0.96f))); // 控制条放得下
-        // 每句行高：文字 + 行间距 + 与下一句的 6dp 间隔（有翻译再补一小行）
-        float linePx = pt.getTextSize();
-        boolean hasTrans = false;
-        if (L != null) {
-            for (com.sky.companion.music.lyrics.LyricLine ln : L.getLines()) {
-                if (ln.getTranslation() != null && !ln.getTranslation().isEmpty()) { hasTrans = true; break; }
-            }
-        }
-        float perLine = linePx * 1.35f + Ui.dp(this, 6) + (hasTrans ? linePx * 0.62f * 1.35f : 0f);
-        int minH = (int) (perLine * 2 + Ui.dp(this, 8));
-        // 控制条展开时把控制区高度加进去，避免挤掉两句歌词
-        if (musicWinChrome) minH += Ui.dp(this, 36) + Ui.dp(this, 42);
-        minH = Math.max(minH, (int) (sh() * 0.12f));
-        minH = Math.min(minH, (int) (sh() * 0.82f));
+        float lineH = pt.getTextSize() * 1.25f;
+        // 恢复原样：缩到最小时高度按 2 行 + 控制区预留，默认字号下可见约 5 行
+        int minH = (int) (lineH * 2 + Ui.dp(this, 30) + Ui.dp(this, 62));
+        minH = Math.max(minH, (int) (sh() * 0.13f));
+        minH = Math.min(minH, (int) (sh() * 0.6f));
         return new int[]{minW, minH};
     }
 
@@ -3234,7 +3209,6 @@ public class OverlayService extends Service {
         musicWinHead = null;
         musicWinPlayRow = null;
         musicWinPlayIcon = null;
-        musicWinUserH = 0;
         musicWinViews.clear();
         musicWinCur = -1;
         musicWinFor = "";
