@@ -331,6 +331,7 @@ class PlayerService : Service() {
         }
         prepared = false
         Bus.state = Bus.State.STOPPED
+        Bus.lyrics = null
         Bus.setPosition(0)
         Bus.changed()
         stopForeground(true)

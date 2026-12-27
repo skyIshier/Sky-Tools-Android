@@ -2154,11 +2154,20 @@ public class OverlayService extends Service {
     private View buildMusicLyricsTab() {
         LinearLayout col = Ui.col(this);
         com.sky.companion.music.music.Track t = com.sky.companion.music.Bus.getCurrent();
+        com.sky.companion.music.lyrics.Lyrics L = com.sky.companion.music.Bus.getLyrics();
         if (t == null) {
-            col.addView(Ui.tv(this, "未在播放", 12, Ui.ink2(this)));
+            // 没在播放也允许打开歌词浮窗/歌词条：先摆好窗，等点歌后直接出歌词
+            col.addView(Ui.tv(this, "未在播放 · 可先打开歌词浮窗，点歌后自动显示歌词", 12, Ui.ink2(this)));
+            col.addView(Ui.vspace(this, 8));
+            LinearLayout acts0 = Ui.row(this);
+            acts0.addView(Ui.iconBtn(this, R.drawable.ic_lyrics, "歌词条", false, v -> toggleMusicLyricBar()),
+                    new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1));
+            acts0.addView(Ui.hspace(this, 6));
+            acts0.addView(Ui.iconBtn(this, R.drawable.ic_lyrics, "歌词浮窗", true, v -> toggleMusicLyricWindow()),
+                    new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1));
+            col.addView(acts0);
             return col;
         }
-        com.sky.companion.music.lyrics.Lyrics L = com.sky.companion.music.Bus.getLyrics();
         LinearLayout acts = Ui.row(this);
         acts.addView(Ui.iconBtn(this, R.drawable.ic_lyrics, "歌词条", false, v -> toggleMusicLyricBar()),
                 new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1));
@@ -3502,10 +3511,12 @@ public class OverlayService extends Service {
         musicWinViews.clear();
         musicWinCur = -1;
         com.sky.companion.music.music.Track ct = com.sky.companion.music.Bus.getCurrent();
-        com.sky.companion.music.lyrics.Lyrics L = com.sky.companion.music.Bus.getLyrics();
+        // 没有当前歌时必须走空状态：旧歌词可能还挂在 Bus 上（删歌/停止后未清），
+        // 绝不能带着 ct==null 去渲染旧歌词，否则 ct.getKey() 直接 NPE
+        com.sky.companion.music.lyrics.Lyrics L = ct == null ? null : com.sky.companion.music.Bus.getLyrics();
         if (musicWinTitle != null)
             musicWinTitle.setText(ct == null ? "歌词" : ct.getName() + " · " + (ct.getArtistText()));
-        if (L == null || L.getLines().isEmpty()) {
+        if (ct == null || L == null || L.getLines().isEmpty()) {
             TextView empty = Ui.tv(this, ct == null ? "先去播放一首歌吧" : "歌词加载中 / 暂无歌词", 12, lyricBaseColor());
             empty.setShadowLayer(4, 2, 2, 0xCC000000);
             empty.setGravity(Gravity.CENTER);

@@ -64,6 +64,7 @@ object Bus {
             i < index -> index - 1
             else -> index
         }
+        if (nl.isEmpty()) lyrics = null   // 队列清空后旧歌词不能再挂在总线上（防悬浮窗误用）
         changed()
         return true
     }
