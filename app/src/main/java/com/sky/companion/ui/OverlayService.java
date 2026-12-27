@@ -2116,11 +2116,7 @@ public class OverlayService extends Service {
         col.addView(Ui.vspace(this, 6));
 
         LinearLayout acts = Ui.row(this);
-        acts.addView(Ui.iconBtn(this, R.drawable.ic_lyrics, "歌词条", false, v -> toggleMusicLyricBar()),
-                new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1));
-        acts.addView(Ui.hspace(this, 6));
-        acts.addView(Ui.iconBtn(this, R.drawable.ic_lyrics, "歌词浮窗", false, v -> toggleMusicLyricWindow()),
-                new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1));
+        addLyricToggleButtons(acts, false, false);
         acts.addView(Ui.hspace(this, 6));
         String[] qNames = {"音质·标准", "音质·高清", "音质·无损"};
         String[] qKeys = {"standard", "exhigh", "lossless"};
@@ -2160,20 +2156,12 @@ public class OverlayService extends Service {
             col.addView(Ui.tv(this, "未在播放 · 可先打开歌词浮窗，点歌后自动显示歌词", 12, Ui.ink2(this)));
             col.addView(Ui.vspace(this, 8));
             LinearLayout acts0 = Ui.row(this);
-            acts0.addView(Ui.iconBtn(this, R.drawable.ic_lyrics, "歌词条", false, v -> toggleMusicLyricBar()),
-                    new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1));
-            acts0.addView(Ui.hspace(this, 6));
-            acts0.addView(Ui.iconBtn(this, R.drawable.ic_lyrics, "歌词浮窗", true, v -> toggleMusicLyricWindow()),
-                    new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1));
+            addLyricToggleButtons(acts0, false, true);
             col.addView(acts0);
             return col;
         }
         LinearLayout acts = Ui.row(this);
-        acts.addView(Ui.iconBtn(this, R.drawable.ic_lyrics, "歌词条", false, v -> toggleMusicLyricBar()),
-                new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1));
-        acts.addView(Ui.hspace(this, 6));
-        acts.addView(Ui.iconBtn(this, R.drawable.ic_lyrics, "歌词浮窗", true, v -> toggleMusicLyricWindow()),
-                new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1));
+        addLyricToggleButtons(acts, false, true);
         col.addView(acts);
         col.addView(Ui.vspace(this, 6));
         // 面板歌词页底部控制：上一首 / 播放暂停 / 下一首
@@ -2927,6 +2915,21 @@ public class OverlayService extends Service {
 
     // ================================================================ 歌词条浮窗（逐字扫光）
 
+    /** 歌词条/歌词浮窗开关按钮：打开后文字变「收回…」且颜色反转，状态一目了然 */
+    private void addLyricToggleButtons(LinearLayout acts, boolean barPrimaryClosed, boolean winPrimaryClosed) {
+        boolean barOn = musicBarView != null;
+        boolean winOn = musicWinView != null;
+        acts.addView(Ui.iconBtn(this, R.drawable.ic_lyrics,
+                        barOn ? "收回歌条" : "歌词条", barOn ? !barPrimaryClosed : barPrimaryClosed,
+                        v -> toggleMusicLyricBar()),
+                new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1));
+        acts.addView(Ui.hspace(this, 6));
+        acts.addView(Ui.iconBtn(this, R.drawable.ic_lyrics,
+                        winOn ? "收回歌词窗" : "歌词浮窗", winOn ? !winPrimaryClosed : winPrimaryClosed,
+                        v -> toggleMusicLyricWindow()),
+                new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1));
+    }
+
     private void toggleMusicLyricBar() {
         if (musicBarView != null) {
             hideMusicLyricBar();
@@ -2934,6 +2937,7 @@ public class OverlayService extends Service {
         } else if (showMusicLyricBar()) {
             toast("歌词条已开启 · 点歌词可调字号/颜色/锁定");
         }
+        if (expanded) refreshMusicInner();   // 按钮变「收回歌条」/ 变色
     }
 
     private boolean showMusicLyricBar() {
@@ -3042,6 +3046,7 @@ public class OverlayService extends Service {
         } else if (showMusicLyricWindow()) {
             toast("浮窗默认透明 · 点歌词出控制，拖动移动，拖右下角◢缩放");
         }
+        if (expanded) refreshMusicInner();   // 按钮变「收回歌词窗」/ 变色
     }
 
     private boolean showMusicLyricWindow() {
@@ -3074,9 +3079,6 @@ public class OverlayService extends Service {
         head.addView(winChip("✕", v -> hideMusicLyricWindow()));
         // 右侧留出常驻锁定键的位置，不与其重叠
         head.setPadding(0, 0, Ui.dp(this, 32), 0);
-        host.addView(head, new FrameLayout.LayoutParams(
-                FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.TOP));
-        musicWinHead = head;
 
         musicWinScroll = new ScrollView(this);
         musicWinScroll.setVerticalScrollBarEnabled(false);
@@ -3086,8 +3088,13 @@ public class OverlayService extends Service {
         musicWinList.setPadding(0, Ui.dp(this, 4), 0, Ui.dp(this, 4));
         musicWinScroll.addView(musicWinList, new FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
+        // 先加 scroll（铺满），再加 head 覆盖其上：head 必须在 scroll 之后添加，
+        // 否则全屏 ScrollView 盖住标题行，A-/A+/颜色/✕ 全都收不到点击
         host.addView(musicWinScroll, new FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
+        host.addView(head, new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.TOP));
+        musicWinHead = head;
 
         // 播放控制行（点歌词出控制时显示）：上一首 / 播放暂停 / 下一首
         LinearLayout playRow = Ui.row(this);
