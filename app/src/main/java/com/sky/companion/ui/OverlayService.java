@@ -460,9 +460,11 @@ public class OverlayService extends Service {
         ballView = buildBall();
         ballParams = baseParams(WindowManager.LayoutParams.WRAP_CONTENT, WindowManager.LayoutParams.WRAP_CONTENT, false);
         int size = Ui.dp(this, settings.ballSizeDp);
-        int bx = (int) (settings.ballX * sw()), by = (int) (settings.ballY * sh());
+        // 位置分数一律按真实窗口坐标（ow/oh）换算：Service 的 DisplayMetrics 在
+        // 后台旋转后可能过期，且不含刘海区域——用它换算会让浮球「归位错位」
+        int bx = (int) (settings.ballX * ow()), by = (int) (settings.ballY * oh());
         if (settings.ballX < 0) bx = ow() - size - Ui.dp(this, 12);
-        if (settings.ballY < 0) by = (int) (sh() * 0.42);
+        if (settings.ballY < 0) by = (int) (oh() * 0.42);
         ballParams.x = clamp(bx, 0, Math.max(0, ow() - size));
         ballParams.y = clamp(by, 0, Math.max(0, oh() - size));
         ballView.setOnTouchListener(new View.OnTouchListener() {
@@ -493,8 +495,8 @@ public class OverlayService extends Service {
                         v.performHapticFeedback(android.view.HapticFeedbackConstants.VIRTUAL_KEY);
                         if (!dragging && System.currentTimeMillis() - downTime < 380) expand();
                         else if (dragging) {
-                            settings.ballX = (float) ballParams.x / Math.max(1, sw());
-                            settings.ballY = (float) ballParams.y / Math.max(1, sh());
+                            settings.ballX = (float) ballParams.x / Math.max(1, ow());
+                            settings.ballY = (float) ballParams.y / Math.max(1, oh());
                             Prefs.saveSettings(OverlayService.this, settings);
                             v.performHapticFeedback(android.view.HapticFeedbackConstants.CLOCK_TICK);
                         }
@@ -803,8 +805,8 @@ public class OverlayService extends Service {
                     case MotionEvent.ACTION_UP:
                     case MotionEvent.ACTION_CANCEL:
                         if (dragging) {
-                            settings.panelX = (float) panelParams.x / Math.max(1, sw());
-                            settings.panelY = (float) panelParams.y / Math.max(1, sh());
+                            settings.panelX = (float) panelParams.x / Math.max(1, ow());
+                            settings.panelY = (float) panelParams.y / Math.max(1, oh());
                             Prefs.saveSettings(OverlayService.this, settings);
                         }
                         return true;
@@ -840,8 +842,8 @@ public class OverlayService extends Service {
                     case MotionEvent.ACTION_CANCEL:
                         settings.panelWidthDp = panelParams.width / getResources().getDisplayMetrics().density;
                         settings.panelHeightFrac = Math.max(0.3f, Math.min(0.92f, panelParams.height / (float) sh()));
-                        settings.panelX = (float) panelParams.x / Math.max(1, sw());
-                        settings.panelY = (float) panelParams.y / Math.max(1, sh());
+                        settings.panelX = (float) panelParams.x / Math.max(1, ow());
+                        settings.panelY = (float) panelParams.y / Math.max(1, oh());
                         Prefs.saveSettings(OverlayService.this, settings);
                         view.animate().scaleX(1f).scaleY(1f).setDuration(180)
                                 .setInterpolator(new android.view.animation.OvershootInterpolator(2f)).start();
@@ -4388,7 +4390,7 @@ public class OverlayService extends Service {
         root.addView(icon, ilp);
 
         final WindowManager.LayoutParams lp = baseParams(WindowManager.LayoutParams.WRAP_CONTENT, WindowManager.LayoutParams.WRAP_CONTENT, false);
-        int px = (int) (fx * sw()), py = (int) (fy * sh());
+        int px = (int) (fx * ow()), py = (int) (fy * oh());
         lp.x = clamp(px, 0, Math.max(0, ow() - size));
         lp.y = clamp(py, 0, Math.max(0, oh() - size));
 
@@ -4424,7 +4426,7 @@ public class OverlayService extends Service {
                         if (!moved && System.currentTimeMillis() - t0 < 350) {
                             runQuickFloating(qa);
                         } else if (moved) {
-                            saveQuickBallPos(qa.id, (float) lp.x / Math.max(1, sw()), (float) lp.y / Math.max(1, sh()));
+                            saveQuickBallPos(qa.id, (float) lp.x / Math.max(1, ow()), (float) lp.y / Math.max(1, oh()));
                             v.performHapticFeedback(android.view.HapticFeedbackConstants.CLOCK_TICK);
                         }
                         return true;
@@ -5500,8 +5502,8 @@ public class OverlayService extends Service {
             panelParams.width = calcPanelWidth();
             panelParams.height = calcPanelHeight();
             if (settings.panelX > -1f && settings.panelY >= 0) {
-                panelParams.x = clampPanelX((int) (settings.panelX * sw()));
-                panelParams.y = clampPanelY((int) (settings.panelY * sh()));
+                panelParams.x = clampPanelX((int) (settings.panelX * ow()));
+                panelParams.y = clampPanelY((int) (settings.panelY * oh()));
             } else {
                 panelParams.x = landscape() ? Ui.dp(this, 12) : (sw() - panelParams.width) / 2;
                 panelParams.y = Math.max(Ui.dp(this, 14), (int) (sh() * (landscape() ? 0.05 : 0.07)));
