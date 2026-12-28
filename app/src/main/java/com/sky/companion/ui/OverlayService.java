@@ -5512,17 +5512,43 @@ public class OverlayService extends Service {
             refreshContent();
         }
         if (ballView != null && ballParams != null) {
-            ballParams.x = clamp(ballParams.x, 0, Math.max(0, ow() - ballView.getWidth()));
-            ballParams.y = clamp(ballParams.y, 0, Math.max(0, oh() - ballView.getHeight()));
+            // 旋转后按保存的百分比重排（只钳制会把竖屏右缘的球留在横屏中部）
+            if (settings.ballX >= 0)
+                ballParams.x = clamp((int) (settings.ballX * ow()), 0, Math.max(0, ow() - ballView.getWidth()));
+            else
+                ballParams.x = clamp(ballParams.x, 0, Math.max(0, ow() - ballView.getWidth()));
+            if (settings.ballY >= 0)
+                ballParams.y = clamp((int) (settings.ballY * oh()), 0, Math.max(0, oh() - ballView.getHeight()));
+            else
+                ballParams.y = clamp(ballParams.y, 0, Math.max(0, oh() - ballView.getHeight()));
             try { wm.updateViewLayout(ballView, ballParams); } catch (Exception ignored) {}
         }
-        // keep quick balls inside the screen after rotation
-        for (int i = 0; i < quickBallViews.size() && i < quickBallViews.size(); i++) {
+        // quick balls: recompute from saved fractions after rotation (clamp-only fallback)
+        for (int i = 0; i < quickBallIds.size() && i < quickBallViews.size(); i++) {
             View qv = quickBallViews.get(i);
             WindowManager.LayoutParams qlp = quickBallParams.get(i);
-            qlp.x = clamp(qlp.x, 0, Math.max(0, ow() - qv.getWidth()));
-            qlp.y = clamp(qlp.y, 0, Math.max(0, oh() - qv.getHeight()));
+            Prefs.QuickAction qa = findQuick(quickBallIds.get(i));
+            if (qa != null && qa.fx >= 0 && qa.fy >= 0) {
+                qlp.x = clamp((int) (qa.fx * ow()), 0, Math.max(0, ow() - qv.getWidth()));
+                qlp.y = clamp((int) (qa.fy * oh()), 0, Math.max(0, oh() - qv.getHeight()));
+            } else {
+                qlp.x = clamp(qlp.x, 0, Math.max(0, ow() - qv.getWidth()));
+                qlp.y = clamp(qlp.y, 0, Math.max(0, oh() - qv.getHeight()));
+            }
             try { wm.updateViewLayout(qv, qlp); } catch (Exception ignored) {}
+        }
+        // 歌词浮窗/歌词条是绝对像素：旋转后保证仍在可拖回范围内
+        if (musicWinRoot != null && musicWinParams != null) {
+            int vis = Ui.dp(this, 48);
+            musicWinParams.x = Math.max(vis - musicWinParams.width, Math.min(ow() - vis, musicWinParams.x));
+            musicWinParams.y = Math.max(0, Math.min(oh() - vis, musicWinParams.y));
+            try { wm.updateViewLayout(musicWinRoot, musicWinParams); } catch (Exception ignored) { }
+        }
+        if (musicBarView != null && musicBarParams != null) {
+            int vis = Ui.dp(this, 48);
+            musicBarParams.x = Math.max(vis - musicBarParams.width, Math.min(ow() - vis, musicBarParams.x));
+            musicBarParams.y = Math.max(0, Math.min(oh() - vis, musicBarParams.y));
+            try { wm.updateViewLayout(musicBarView, musicBarParams); } catch (Exception ignored) { }
         }
     }
 
