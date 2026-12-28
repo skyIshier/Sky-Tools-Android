@@ -357,16 +357,24 @@ object QqSource : SourceApi {
         val singer = detail?.let { it.optJSONArray("singer_list") }?.optJSONObject(0) ?: return null
         val basic = singer.optJSONObject("basic_info") ?: return null
         val ex = singer.optJSONObject("ex_info")
-        val songs = runCatching {
-            musicu("musichall.song_list_server", "GetSingerSongList", JSONObject().apply {
-                put("singerMid", mid); put("begin", 0); put("num", 50); put("order", 1)
-            })
-        }.getOrNull()
-        val hot = songs?.optJSONArray("songList")?.let { arr ->
-            (0 until arr.length()).mapNotNull { i ->
-                arr.optJSONObject(i)?.optJSONObject("songInfo")?.let { parseTrack(it) }
+        // 循环翻页拉全量（每页 50，封顶 500），不然大歌手只能看到前 50 首
+        val hot = mutableListOf<Track>()
+        var begin = 0
+        var total = Int.MAX_VALUE
+        while (begin < 500) {
+            val resp = runCatching {
+                musicu("musichall.song_list_server", "GetSingerSongList", JSONObject().apply {
+                    put("singerMid", mid); put("begin", begin); put("num", 50); put("order", 1)
+                })
+            }.getOrNull() ?: break
+            val arr = resp.optJSONArray("songList") ?: break
+            for (i in 0 until arr.length()) {
+                arr.optJSONObject(i)?.optJSONObject("songInfo")?.let { parseTrack(it)?.let { t -> hot += t } }
             }
-        } ?: emptyList()
+            total = resp.optInt("totalNum", total)
+            begin += arr.length()
+            if (arr.length() < 50 || begin >= total) break
+        }
         return ArtistPage(
             id = mid,
             name = basic.optString("name"),

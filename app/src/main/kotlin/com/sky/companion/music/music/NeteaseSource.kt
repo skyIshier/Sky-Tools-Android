@@ -471,12 +471,27 @@ object NeteaseSource : SourceApi {
     fun artistPage(artistId: Long): ArtistPage? {
         val o = getJson("https://music.163.com/api/v1/artist/$artistId") ?: return null
         val a = o.optJSONObject("artist") ?: return null
+        // hotSongs 只有 ~50 首；用 top/song 分页拉全量（每页 100，封顶 500），
+        // 分页失败再退回 hotSongs，别让歌手页比原来更空
+        val all = LinkedHashMap<String, Track>()
+        var offset = 0
+        while (offset < 500) {
+            val pg = runCatching {
+                getJson("https://music.163.com/api/v1/artist/top/song?id=$artistId&limit=100&offset=$offset&order=1")
+            }.getOrNull() ?: break
+            val arr = pg.optJSONArray("songs") ?: break
+            val got = tracksOf(arr)
+            for (t in got) all[t.key] = t
+            if (arr.length() < 100 || !pg.optBoolean("more", false)) break
+            offset += 100
+        }
+        val songs = if (all.isNotEmpty()) all.values.toList() else tracksOf(o.optJSONArray("hotSongs"))
         return ArtistPage(
             id = artistId,
             name = a.optString("name"),
             picUrl = a.optString("picUrl").ifEmpty { a.optString("img1v1Url") },
             brief = a.optString("briefDesc").trim(),
-            songs = tracksOf(o.optJSONArray("hotSongs")),
+            songs = songs,
         )
     }
 

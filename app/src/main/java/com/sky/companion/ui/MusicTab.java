@@ -473,8 +473,16 @@ public class MusicTab implements Bus.Listener {
                 LinearLayout list = Ui.col(act);
                 addTrackRows(list, res);
                 sv.addView(list);
-                host.addView(sv, new LinearLayout.LayoutParams(
-                        LinearLayout.LayoutParams.MATCH_PARENT, Ui.dp(act, 360)));
+                // 高度自适应：内容矮就缩到内容高（一首歌也能整页看完），
+                // 内容多则撑到屏幕 46%，剩下的在列表里滚——不再写死 360dp
+                final int maxH = Math.round(act.getResources().getDisplayMetrics().heightPixels * 0.46f);
+                final LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.MATCH_PARENT, maxH);
+                host.addView(sv, slp);
+                sv.post(() -> {
+                    int h = Math.min(list.getHeight() + Ui.dp(act, 2), maxH);
+                    if (h > 0 && h != slp.height) { slp.height = h; sv.setLayoutParams(slp); }
+                });
             });
         });
     }
@@ -537,8 +545,15 @@ public class MusicTab implements Bus.Listener {
                 LinearLayout list = Ui.col(act);
                 addTrackRows(list, res);
                 sv.addView(list);
-                host.addView(sv, new LinearLayout.LayoutParams(
-                        LinearLayout.LayoutParams.MATCH_PARENT, Ui.dp(act, 380)));
+                // 同歌手页：高度自适应，不写死 380dp
+                final int maxH = Math.round(act.getResources().getDisplayMetrics().heightPixels * 0.48f);
+                final LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.MATCH_PARENT, maxH);
+                host.addView(sv, slp);
+                sv.post(() -> {
+                    int h = Math.min(list.getHeight() + Ui.dp(act, 2), maxH);
+                    if (h > 0 && h != slp.height) { slp.height = h; sv.setLayoutParams(slp); }
+                });
             });
         });
     }

@@ -352,6 +352,36 @@ public class OverlayService extends Service {
 
     private int sw() { return getResources().getDisplayMetrics().widthPixels; }
     private int sh() { return getResources().getDisplayMetrics().heightPixels; }
+
+    /**
+     * 悬浮窗坐标系的真实宽高（含刘海/挖孔区域）。
+     * 横屏时应用 DisplayMetrics 的宽不含刘海，而 FLAG_LAYOUT_IN_SCREEN 的窗口
+     * 坐标横跨整个物理屏——用 sw() 做拖动右边界会差一截刘海宽，导致
+     * 按钮能贴最左却到不了最右。拖动/缩放的边界一律用 ow()/oh()。
+     */
+    private int ow() {
+        try {
+            if (android.os.Build.VERSION.SDK_INT >= 30) {
+                android.graphics.Rect b = wm.getMaximumWindowMetrics().getBounds();
+                return b.width();
+            }
+            android.graphics.Point pt = new android.graphics.Point();
+            wm.getDefaultDisplay().getRealSize(pt);
+            return pt.x;
+        } catch (Throwable t) { return sw(); }
+    }
+
+    private int oh() {
+        try {
+            if (android.os.Build.VERSION.SDK_INT >= 30) {
+                android.graphics.Rect b = wm.getMaximumWindowMetrics().getBounds();
+                return b.height();
+            }
+            android.graphics.Point pt = new android.graphics.Point();
+            wm.getDefaultDisplay().getRealSize(pt);
+            return pt.y;
+        } catch (Throwable t) { return sh(); }
+    }
     private boolean landscape() { return sw() > sh(); }
     private int overlayType() {
         return Build.VERSION.SDK_INT >= 26 ? WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY : WindowManager.LayoutParams.TYPE_PHONE;
@@ -431,10 +461,10 @@ public class OverlayService extends Service {
         ballParams = baseParams(WindowManager.LayoutParams.WRAP_CONTENT, WindowManager.LayoutParams.WRAP_CONTENT, false);
         int size = Ui.dp(this, settings.ballSizeDp);
         int bx = (int) (settings.ballX * sw()), by = (int) (settings.ballY * sh());
-        if (settings.ballX < 0) bx = sw() - size - Ui.dp(this, 12);
+        if (settings.ballX < 0) bx = ow() - size - Ui.dp(this, 12);
         if (settings.ballY < 0) by = (int) (sh() * 0.42);
-        ballParams.x = clamp(bx, 0, Math.max(0, sw() - size));
-        ballParams.y = clamp(by, 0, Math.max(0, sh() - size));
+        ballParams.x = clamp(bx, 0, Math.max(0, ow() - size));
+        ballParams.y = clamp(by, 0, Math.max(0, oh() - size));
         ballView.setOnTouchListener(new View.OnTouchListener() {
             @Override public boolean onTouch(View v, MotionEvent e) {
                 switch (e.getActionMasked()) {
@@ -451,8 +481,8 @@ public class OverlayService extends Service {
                             v.animate().scaleX(1.06f).scaleY(1.06f).setDuration(110).start();
                         }
                         if (dragging) {
-                            ballParams.x = clamp(startX + (int) dx, 0, Math.max(0, sw() - v.getWidth()));
-                            ballParams.y = clamp(startY + (int) dy, 0, Math.max(0, sh() - v.getHeight()));
+                            ballParams.x = clamp(startX + (int) dx, 0, Math.max(0, ow() - v.getWidth()));
+                            ballParams.y = clamp(startY + (int) dy, 0, Math.max(0, oh() - v.getHeight()));
                             try { wm.updateViewLayout(ballView, ballParams); } catch (Exception ignored) {}
                         }
                         return true;
@@ -740,14 +770,14 @@ public class OverlayService extends Service {
     private int clampPanelX(int x) {
         int vis = Ui.dp(this, 64);
         int min = Math.min(0, vis - panelParams.width);
-        int max = Math.max(min, sw() - vis);
+        int max = Math.max(min, ow() - vis);
         return Math.max(min, Math.min(max, x));
     }
 
     /** 面板纵向钳制：不越过屏幕顶部，底部至少留 64dp 可见 */
     private int clampPanelY(int y) {
         int vis = Ui.dp(this, 64);
-        int max = Math.max(0, sh() - vis);
+        int max = Math.max(0, oh() - vis);
         return Math.max(0, Math.min(max, y));
     }
 
@@ -796,8 +826,8 @@ public class OverlayService extends Service {
                         return true;
                     case MotionEvent.ACTION_MOVE: {
                         float dx = e.getRawX() - downX, dy = e.getRawY() - downY;
-                        int minW = Ui.dp(OverlayService.this, 240), maxW = sw() - Ui.dp(OverlayService.this, 16);
-                        int minH = Ui.dp(OverlayService.this, 240), maxH = sh() - Ui.dp(OverlayService.this, 32);
+                        int minW = Ui.dp(OverlayService.this, 240), maxW = ow() - Ui.dp(OverlayService.this, 16);
+                        int minH = Ui.dp(OverlayService.this, 240), maxH = oh() - Ui.dp(OverlayService.this, 32);
                         int w = clamp(startX + (int) dx, Math.min(minW, maxW), maxW);
                         int h = clamp(startY + (int) dy, Math.min(minH, maxH), maxH);
                         panelParams.width = w; panelParams.height = h;
@@ -2651,12 +2681,9 @@ public class OverlayService extends Service {
                 }), new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1));
                 box.addView(acts);
                 box.addView(Ui.vspace(this, 6));
-                ScrollView sv = new ScrollView(this);
-                LinearLayout list2 = Ui.col(this);
-                renderMusicTracks(list2, res, -1, 30, false);
-                sv.addView(list2);
-                box.addView(sv, new LinearLayout.LayoutParams(
-                        LinearLayout.LayoutParams.MATCH_PARENT, Ui.dp(this, 320)));
+                // 全量渲染 + 交给外层弹窗的滚动容器（showPrompt 已自适应高度），
+                // 不再砍到 30 行、不再套一层写死 320dp 的 ScrollView
+                renderMusicTracks(box, res, -1, res.size(), false);
             });
         }, "music-artist-o").start();
     }
@@ -2705,12 +2732,7 @@ public class OverlayService extends Service {
                 }), new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1));
                 box.addView(acts);
                 box.addView(Ui.vspace(this, 6));
-                ScrollView sv = new ScrollView(this);
-                LinearLayout list2 = Ui.col(this);
-                renderMusicTracks(list2, res, -1, 40, false);
-                sv.addView(list2);
-                box.addView(sv, new LinearLayout.LayoutParams(
-                        LinearLayout.LayoutParams.MATCH_PARENT, Ui.dp(this, 340)));
+                renderMusicTracks(box, res, -1, res.size(), false);
             });
         }, "music-album-o").start();
     }
@@ -3121,8 +3143,8 @@ public class OverlayService extends Service {
         int h0 = com.sky.companion.music.MusicPrefs.getLyricWinH();
         int[] mm0 = winMinSize();
         if (w0 <= 0 || h0 <= 0) { w0 = Math.max(mm0[0], (int) (sw() * 0.80f)); h0 = Math.max(mm0[1], (int) (sh0 * 0.24f)); }
-        w0 = Math.max(mm0[0], Math.min((int) (sw() * 0.99f), w0));
-        h0 = Math.max(mm0[1], Math.min(sh0 - Ui.dp(this, 48), h0));
+        w0 = Math.max(mm0[0], Math.min(ow() - Ui.dp(this, 4), w0));
+        h0 = Math.max(mm0[1], Math.min(oh() - Ui.dp(this, 48), h0));
         WindowManager.LayoutParams p = baseParams(w0, h0, false);
         p.flags |= WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL;
         p.x = com.sky.companion.music.MusicPrefs.getLyricWinX() != Integer.MIN_VALUE
@@ -3276,7 +3298,7 @@ public class OverlayService extends Service {
                 case MotionEvent.ACTION_MOVE: {
                     float dx = e.getRawX() - downX[0], dy = e.getRawY() - downY[0];
                     int[] mm = winMinSize();
-                    int maxW = (int) (sw() * 0.99f), maxH = sh() - Ui.dp(this, 48);
+                    int maxW = ow() - Ui.dp(this, 4), maxH = oh() - Ui.dp(this, 48);
                     p.width = Math.max(mm[0], Math.min(maxW, startW[0] + (int) dx));
                     p.height = Math.max(mm[1], Math.min(maxH, startH[0] + (int) dy));
                     p.x = startX[0] + (startW[0] - p.width); // 右上角锚定，向左扩展
@@ -3376,7 +3398,7 @@ public class OverlayService extends Service {
         if (threeLineH <= 0) threeLineH = Ui.dp(this, 26) * 3;
         int minH = threeLineH + Ui.dp(this, 8) + Ui.dp(this, 4) * 2;
         minH = Math.max(minH, (int) (sh() * 0.12f));
-        minH = Math.min(minH, sh() - Ui.dp(this, 48));
+        minH = Math.min(minH, oh() - Ui.dp(this, 48));
         return new int[]{minW, minH};
     }
 
@@ -3397,8 +3419,8 @@ public class OverlayService extends Service {
                     if (!moved[0] && (Math.abs(dx) > slop || Math.abs(dy) > slop)) moved[0] = true;
                     if (moved[0]) {
                         int vis = Ui.dp(OverlayService.this, 48);
-                        p.x = Math.max(vis - p.width, Math.min(sw() - vis, startX[0] + (int) dx));
-                        p.y = Math.max(0, Math.min(sh() - vis, startY[0] + (int) dy));
+                        p.x = Math.max(vis - p.width, Math.min(ow() - vis, startX[0] + (int) dx));
+                        p.y = Math.max(0, Math.min(oh() - vis, startY[0] + (int) dy));
                         try { wm.updateViewLayout(musicWinRoot, p); } catch (Exception ignored) { }
                     }
                     return true;
@@ -3577,7 +3599,7 @@ public class OverlayService extends Service {
             changed = true;
         }
         if (p.height < mm[1]) {
-            p.height = Math.min(mm[1], sh() - Ui.dp(this, 48));
+            p.height = Math.min(mm[1], oh() - Ui.dp(this, 48));
             changed = true;
         }
         if (changed) {
@@ -3717,8 +3739,8 @@ public class OverlayService extends Service {
                     if (!moved[0] && (Math.abs(dx) > slop || Math.abs(dy) > slop)) moved[0] = true;
                     if (moved[0]) {
                         int vis = Ui.dp(OverlayService.this, 48);
-                        p.x = Math.max(vis - p.width, Math.min(sw() - vis, startX[0] + (int) dx));
-                        p.y = Math.max(0, Math.min(sh() - vis, startY[0] + (int) dy));
+                        p.x = Math.max(vis - p.width, Math.min(ow() - vis, startX[0] + (int) dx));
+                        p.y = Math.max(0, Math.min(oh() - vis, startY[0] + (int) dy));
                         try { wm.updateViewLayout(view, p); } catch (Exception ignored) { }
                     }
                     return true;
@@ -4344,8 +4366,8 @@ public class OverlayService extends Service {
 
         final WindowManager.LayoutParams lp = baseParams(WindowManager.LayoutParams.WRAP_CONTENT, WindowManager.LayoutParams.WRAP_CONTENT, false);
         int px = (int) (fx * sw()), py = (int) (fy * sh());
-        lp.x = clamp(px, 0, Math.max(0, sw() - size));
-        lp.y = clamp(py, 0, Math.max(0, sh() - size));
+        lp.x = clamp(px, 0, Math.max(0, ow() - size));
+        lp.y = clamp(py, 0, Math.max(0, oh() - size));
 
         root.setOnTouchListener(new View.OnTouchListener() {
             float dx0, dy0;
@@ -4366,8 +4388,8 @@ public class OverlayService extends Service {
                             v.animate().scaleX(1.06f).scaleY(1.06f).setDuration(110).start();
                         }
                         if (moved) {
-                            lp.x = clamp(sx + (int) mx, 0, Math.max(0, sw() - v.getWidth()));
-                            lp.y = clamp(sy + (int) my, 0, Math.max(0, sh() - v.getHeight()));
+                            lp.x = clamp(sx + (int) mx, 0, Math.max(0, ow() - v.getWidth()));
+                            lp.y = clamp(sy + (int) my, 0, Math.max(0, oh() - v.getHeight()));
                             try { wm.updateViewLayout(v, lp); } catch (Exception ignored) {}
                         }
                         return true;
@@ -5243,8 +5265,8 @@ public class OverlayService extends Service {
                 if (expanded && panelParams != null) {
                     panelParams.width = calcPanelWidth();
                     panelParams.height = calcPanelHeight();
-                    panelParams.x = clamp(panelParams.x, 0, Math.max(0, sw() - panelParams.width));
-                    panelParams.y = clamp(panelParams.y, 0, Math.max(0, sh() - panelParams.height));
+                    panelParams.x = clamp(panelParams.x, 0, Math.max(0, ow() - panelParams.width));
+                    panelParams.y = clamp(panelParams.y, 0, Math.max(0, oh() - panelParams.height));
                     try { wm.updateViewLayout(panelView, panelParams); } catch (Exception ignored) {}
                     refreshContent();
                 }
@@ -5455,16 +5477,16 @@ public class OverlayService extends Service {
             refreshContent();
         }
         if (ballView != null && ballParams != null) {
-            ballParams.x = clamp(ballParams.x, 0, Math.max(0, sw() - ballView.getWidth()));
-            ballParams.y = clamp(ballParams.y, 0, Math.max(0, sh() - ballView.getHeight()));
+            ballParams.x = clamp(ballParams.x, 0, Math.max(0, ow() - ballView.getWidth()));
+            ballParams.y = clamp(ballParams.y, 0, Math.max(0, oh() - ballView.getHeight()));
             try { wm.updateViewLayout(ballView, ballParams); } catch (Exception ignored) {}
         }
         // keep quick balls inside the screen after rotation
         for (int i = 0; i < quickBallViews.size() && i < quickBallViews.size(); i++) {
             View qv = quickBallViews.get(i);
             WindowManager.LayoutParams qlp = quickBallParams.get(i);
-            qlp.x = clamp(qlp.x, 0, Math.max(0, sw() - qv.getWidth()));
-            qlp.y = clamp(qlp.y, 0, Math.max(0, sh() - qv.getHeight()));
+            qlp.x = clamp(qlp.x, 0, Math.max(0, ow() - qv.getWidth()));
+            qlp.y = clamp(qlp.y, 0, Math.max(0, oh() - qv.getHeight()));
             try { wm.updateViewLayout(qv, qlp); } catch (Exception ignored) {}
         }
     }

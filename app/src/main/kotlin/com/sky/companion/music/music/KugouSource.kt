@@ -424,13 +424,22 @@ object KugouSource : SourceApi {
     fun artistPage(id: String): ArtistPage? {
         if (!id.matches(Regex("[0-9]{1,20}"))) return null
         val info = mobileGet("singer/info?singerid=$id") ?: return null
-        val songs = mobileGet("singer/song?singerid=$id&page=1&pagesize=50")
         val pic = fixImage(info.optString("imgurl"))
-        val hot = songs?.optJSONArray("info")?.let { arr ->
-            (0 until arr.length()).mapNotNull { i ->
-                arr.optJSONObject(i)?.let { o2 -> parseTrack(o2) }
+        // 循环翻页拉全量（每页 50，封顶 500），不然大歌手只能看到前 50 首
+        val hot = mutableListOf<Track>()
+        var page = 1
+        val pagesize = 50
+        var total = Int.MAX_VALUE
+        while ((page - 1) * pagesize < 500) {
+            val songs = mobileGet("singer/song?singerid=$id&page=$page&pagesize=$pagesize") ?: break
+            val arr = songs.optJSONArray("info") ?: break
+            for (i in 0 until arr.length()) {
+                arr.optJSONObject(i)?.let { o2 -> parseTrack(o2)?.let { t -> hot += t } }
             }
-        } ?: emptyList()
+            total = songs.optInt("total", total)
+            if (arr.length() < pagesize || page * pagesize >= total) break
+            page++
+        }
         return ArtistPage(
             id = id,
             name = info.optString("singername"),
