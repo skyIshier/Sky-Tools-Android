@@ -3161,6 +3161,14 @@ public class OverlayService extends Service {
         attachWinDrag(musicWinScroll, p);
         attachWinResize(musicWinGrip, p);
         applyWinChrome();
+        // 锁定状态是持久化的（lyric_locked）：服务被杀重启/异常销毁后再开窗，
+        // applyWinChrome 会按「已锁定」藏掉锁键，但穿透标志和「解锁」浮标不会自动恢复，
+        // 表现为锁定键凭空消失。这里在开窗时把整套锁定状态补齐。
+        if (com.sky.companion.music.MusicPrefs.getLyricLocked()) {
+            musicWinChromeBeforeLock = musicWinChrome;
+            applyMusicWinLock();
+            showLyricUnlockChip(p);
+        }
         rebuildMusicWindowContent();
         startMusicTick();
         return true;
