@@ -92,7 +92,7 @@ object MusicPrefs {
         get() = sp.getInt("lyric_win_y", Int.MIN_VALUE)
         set(v) = sp.edit().putInt("lyric_win_y", v).apply()
 
-    /** 歌词浮窗位置（真实屏宽高的百分比）：旋转/重启都按比例还原，不会漂 */
+    /** 歌词浮窗位置（真实屏宽高的百分比）：横竖屏各存一套，互不覆盖 */
     @JvmStatic var lyricWinFx: Float
         get() = sp.getFloat("lyric_win_fx", -1f)
         set(v) = sp.edit().putFloat("lyric_win_fx", v).apply()
@@ -100,6 +100,22 @@ object MusicPrefs {
     @JvmStatic var lyricWinFy: Float
         get() = sp.getFloat("lyric_win_fy", -1f)
         set(v) = sp.edit().putFloat("lyric_win_fy", v).apply()
+
+    @JvmStatic var lyricWinFxH: Float
+        get() = sp.getFloat("lyric_win_fx_h", -1f)
+        set(v) = sp.edit().putFloat("lyric_win_fx_h", v).apply()
+
+    @JvmStatic var lyricWinFyH: Float
+        get() = sp.getFloat("lyric_win_fy_h", -1f)
+        set(v) = sp.edit().putFloat("lyric_win_fy_h", v).apply()
+
+    @JvmStatic var lyricWinFxV: Float
+        get() = sp.getFloat("lyric_win_fx_v", -1f)
+        set(v) = sp.edit().putFloat("lyric_win_fx_v", v).apply()
+
+    @JvmStatic var lyricWinFyV: Float
+        get() = sp.getFloat("lyric_win_fy_v", -1f)
+        set(v) = sp.edit().putFloat("lyric_win_fy_v", v).apply()
 
     @JvmStatic var lyricY: Int
         get() = sp.getInt("lyric_y", Int.MIN_VALUE)

@@ -126,6 +126,32 @@ public class OverlayService extends Service {
     private View musicWinRoot = null;
     private View musicWinGrip = null;
     private boolean winGeomGesture = false;   // 拖动/缩放进行中：暂停位置自愈
+
+    /** 用真实窗口坐标判断方向（Service 的 Resources 可能过期） */
+    private boolean landscapeNow() { return ow() > oh(); }
+
+    /** 保存当前位置百分比到「当前方向」那一套（横屏存横屏的，竖屏存竖屏的） */
+    private void saveLyricWinFraction(float x, float y) {
+        float fx = x / Math.max(1, ow()), fy = y / Math.max(1, oh());
+        if (landscapeNow()) {
+            com.sky.companion.music.MusicPrefs.setLyricWinFxH(fx);
+            com.sky.companion.music.MusicPrefs.setLyricWinFyH(fy);
+        } else {
+            com.sky.companion.music.MusicPrefs.setLyricWinFxV(fx);
+            com.sky.companion.music.MusicPrefs.setLyricWinFyV(fy);
+        }
+        com.sky.companion.music.MusicPrefs.setLyricWinFx(fx);
+        com.sky.companion.music.MusicPrefs.setLyricWinFy(fy);
+    }
+
+    /** 当前方向应该用的百分比：本方向那套 → 另一套（换算）→ 旧单份 → 无 */
+    private float[] lyricWinFraction() {
+        boolean land = landscapeNow();
+        float fx = land ? com.sky.companion.music.MusicPrefs.getLyricWinFxH() : com.sky.companion.music.MusicPrefs.getLyricWinFxV();
+        float fy = land ? com.sky.companion.music.MusicPrefs.getLyricWinFyH() : com.sky.companion.music.MusicPrefs.getLyricWinFyV();
+        if (fx < 0 || fy < 0) { fx = com.sky.companion.music.MusicPrefs.getLyricWinFx(); fy = com.sky.companion.music.MusicPrefs.getLyricWinFy(); }
+        return fx >= 0 ? new float[]{fx, fy} : null;
+    }
     private View musicWinHead = null;
     private View musicWinPlayRow = null;
     private ImageView musicWinPlayIcon = null;
@@ -3163,18 +3189,18 @@ public class OverlayService extends Service {
         WindowManager.LayoutParams p = baseParams(w0, h0, false);
         p.flags |= WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL;
         // 优先按百分比还原（旋转/重启都不漂）；没有百分比记录再退回旧像素值
-        if (com.sky.companion.music.MusicPrefs.getLyricWinFx() >= 0) {
-            p.x = Math.round(com.sky.companion.music.MusicPrefs.getLyricWinFx() * ow());
-            p.y = Math.round(com.sky.companion.music.MusicPrefs.getLyricWinFy() * oh());
+        float[] wf = lyricWinFraction();
+        if (wf != null) {
+            p.x = Math.round(wf[0] * ow());
+            p.y = Math.round(wf[1] * oh());
         } else {
             p.x = com.sky.companion.music.MusicPrefs.getLyricWinX() != Integer.MIN_VALUE
                     ? com.sky.companion.music.MusicPrefs.getLyricWinX() : (int) (ow() * 0.07f);
             p.y = com.sky.companion.music.MusicPrefs.getLyricWinY() != Integer.MIN_VALUE
                     ? com.sky.companion.music.MusicPrefs.getLyricWinY() : (int) (oh() * 0.24f);
-            // 立刻种下百分比：锁定（穿透）的窗口拖不了，没有这个基准旋转就会漂
-            com.sky.companion.music.MusicPrefs.setLyricWinFx(p.x / Math.max(1, ow()));
-            com.sky.companion.music.MusicPrefs.setLyricWinFy(p.y / Math.max(1, oh()));
         }
+        // 立刻把当前方向的位置种下：锁定（穿透）的窗口拖不了，没有基准旋转就会漂
+        saveLyricWinFraction(p.x, p.y);
         // 窗口根容器：host 内容 + 右下角悬浮缩放手柄（不占布局）
         FrameLayout wrap = new FrameLayout(this);
         wrap.addView(host, new FrameLayout.LayoutParams(
@@ -3432,13 +3458,16 @@ public class OverlayService extends Service {
                     if (moved[0]) {
                         com.sky.companion.music.MusicPrefs.setLyricWinX(p.x);
                         com.sky.companion.music.MusicPrefs.setLyricWinY(p.y);
-                        com.sky.companion.music.MusicPrefs.setLyricWinFx(p.x / Math.max(1, ow()));
-                        com.sky.companion.music.MusicPrefs.setLyricWinFy(p.y / Math.max(1, oh()));
+                        saveLyricWinFraction(p.x, p.y);
                         winGeomGesture = false;
                     } else {
                         winGeomGesture = false;
                         toggleWinChrome();
                     }
+                    return true;
+                case MotionEvent.ACTION_CANCEL:
+                    winGeomGesture = false;
+                    saveLyricWinFraction(p.x, p.y);
                     return true;
                 default:
                     return false;
@@ -3812,6 +3841,28 @@ public class OverlayService extends Service {
                     String want = (ct == null ? "" : ct.getKey()) + "|" + (L == null ? "-1" : String.valueOf(L.getLines().size()));
                     if (!want.equals(musicWinFor)) rebuildMusicWindowContent();
                     updateMusicWindowHighlight();
+                    // 位置自愈（150ms 心跳）：任何路径把窗口弄歪都按当前方向的
+                    // 百分比归位；拖动/缩放进行中暂停，避免打架
+                    if (!winGeomGesture && musicWinRoot != null && musicWinParams != null) {
+                        float[] wff = lyricWinFraction();
+                        float wfx = wff != null ? wff[0] : -1, wfy = wff != null ? wff[1] : -1;
+                        if (wfx >= 0) {
+                            int vis = Ui.dp(OverlayService.this, 48);
+                            int wx = Math.round(wfx * ow());
+                            int wy = Math.round(wfy * oh());
+                            wx = Math.max(vis - musicWinParams.width, Math.min(ow() - vis, wx));
+                            wy = Math.max(0, Math.min(oh() - vis, wy));
+                            if (Math.abs(musicWinParams.x - wx) > 1 || Math.abs(musicWinParams.y - wy) > 1) {
+                                musicWinParams.x = wx; musicWinParams.y = wy;
+                                try { wm.updateViewLayout(musicWinRoot, musicWinParams); } catch (Exception ignored) { }
+                                if (lyricUnlockChip != null && lyricUnlockChipParams != null) {
+                                    lyricUnlockChipParams.x = Math.max(0, wx + musicWinParams.width - Ui.dp(OverlayService.this, 70));
+                                    lyricUnlockChipParams.y = Math.max(0, wy + Ui.dp(OverlayService.this, 4));
+                                    try { wm.updateViewLayout(lyricUnlockChip, lyricUnlockChipParams); } catch (Exception ignored) { }
+                                }
+                            }
+                        }
+                    }
                 }
                 if (musicBarText != null) musicBarText.postInvalidateOnAnimation();
                 handler.postDelayed(this, 150);
@@ -5550,9 +5601,10 @@ public class OverlayService extends Service {
         // 歌词浮窗：按百分比重新落位（与浮球同一套基准）——只钳制会让
         // 竖屏被钳小的像素位置在切回横屏后回不到原位
         if (musicWinRoot != null && musicWinParams != null) {
-            if (com.sky.companion.music.MusicPrefs.getLyricWinFx() >= 0) {
-                musicWinParams.x = Math.round(com.sky.companion.music.MusicPrefs.getLyricWinFx() * ow());
-                musicWinParams.y = Math.round(com.sky.companion.music.MusicPrefs.getLyricWinFy() * oh());
+            float[] rwf = lyricWinFraction();
+            if (rwf != null) {
+                musicWinParams.x = Math.round(rwf[0] * ow());
+                musicWinParams.y = Math.round(rwf[1] * oh());
             }
             int vis = Ui.dp(this, 48);
             musicWinParams.x = Math.max(vis - musicWinParams.width, Math.min(ow() - vis, musicWinParams.x));
