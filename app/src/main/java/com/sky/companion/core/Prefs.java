@@ -245,6 +245,7 @@ public final class Prefs {
         public boolean bgMain = true;
         public boolean bgOverlay = true;
         public boolean keepAwake = false;          // 防熄屏（保持屏幕常亮），默认关闭
+        public boolean ballPosLocked = false;      // 浮球位置锁定（主球+快捷球不可拖动），默认关闭
     }
 
     private static Settings load(Context c) {
@@ -277,6 +278,7 @@ public final class Prefs {
             s.bgMain = o.optBoolean("bgMain", s.bgMain);
             s.bgOverlay = o.optBoolean("bgOverlay", s.bgOverlay);
             s.keepAwake = o.optBoolean("keepAwake", false);
+            s.ballPosLocked = o.optBoolean("ballPosLocked", false);
             if (ver >= 4) {
                 s.autoCollapse = o.optBoolean("autoCollapse", false);
                 s.autoCollapseSec = o.optInt("autoCollapseSec", 10);
@@ -329,6 +331,7 @@ public final class Prefs {
         o.put("bgDim", s.bgDim);
         o.put("bgMain", s.bgMain); o.put("bgOverlay", s.bgOverlay);
         o.put("keepAwake", s.keepAwake);
+        o.put("ballPosLocked", s.ballPosLocked);
         return o;
     }
 

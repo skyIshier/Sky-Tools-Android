@@ -476,7 +476,7 @@ public class OverlayService extends Service {
                         return true;
                     case MotionEvent.ACTION_MOVE: {
                         float dx = e.getRawX() - downX, dy = e.getRawY() - downY;
-                        if (!dragging && (Math.abs(dx) > 7 || Math.abs(dy) > 7)) {
+                        if (!dragging && !settings.ballPosLocked && (Math.abs(dx) > 7 || Math.abs(dy) > 7)) {
                             dragging = true;
                             v.animate().scaleX(1.06f).scaleY(1.06f).setDuration(110).start();
                         }
@@ -2866,7 +2866,15 @@ public class OverlayService extends Service {
                 col.addView(Ui.tv(this, "队列为空 · 去搜索或发现挑歌", 12, Ui.ink2(this)));
             return col;
         }
-        col.addView(sectionLabelMusic("队列 · " + q.size() + " 首" + (cur != null ? " · 正在播放第 " + (idx + 1) + " 首" : "")));
+        LinearLayout qh = Ui.row(this);
+        qh.addView(sectionLabelMusic("队列 · " + q.size() + " 首" + (cur != null ? " · 正在播放第 " + (idx + 1) + " 首" : "")));
+        qh.addView(new View(this), new LinearLayout.LayoutParams(0, 1, 1));
+        TextView clearQ = Ui.tv(this, "清空", 10, Ui.orange(this), Typeface.BOLD);
+        clearQ.setPadding(Ui.dp(this, 6), Ui.dp(this, 2), 0, Ui.dp(this, 2));
+        clearQ.setBackground(Ui.pressable(this, Ui.round(this, Ui.surface2(this), 10), 10));
+        clearQ.setOnClickListener(v -> { clearQueueAll(); refreshMusicInner(); });
+        qh.addView(clearQ);
+        col.addView(qh);
         int shown = 0;
         for (int i2 = 0; i2 < q.size() && shown < 100; i2++, shown++) {
             final int pos = i2;
@@ -2891,6 +2899,17 @@ public class OverlayService extends Service {
             col.addView(row);
         }
         return col;
+    }
+
+    /** 一键清空点歌队列：停止播放 + 清队列 + 清持久化，下次启动不再恢复 */
+    private void clearQueueAll() {
+        PlayerService ps = PlayerService.getInstance();
+        if (ps != null) ps.stopAll();
+        com.sky.companion.music.Bus.setQueue(new java.util.ArrayList<>());
+        com.sky.companion.music.Bus.setIndex(-1);
+        com.sky.companion.music.QueueStore.INSTANCE.clear();
+        com.sky.companion.music.Bus.changed();
+        toast("队列已清空");
     }
 
     /** 队列行内容：封面 + 歌名歌手（queue 页共用） */
@@ -4383,7 +4402,7 @@ public class OverlayService extends Service {
                         return true;
                     case MotionEvent.ACTION_MOVE: {
                         float mx = e.getRawX() - dx0, my = e.getRawY() - dy0;
-                        if (!moved && (Math.abs(mx) > 6 || Math.abs(my) > 6)) {
+                        if (!moved && !settings.ballPosLocked && (Math.abs(mx) > 6 || Math.abs(my) > 6)) {
                             moved = true;
                             v.animate().scaleX(1.06f).scaleY(1.06f).setDuration(110).start();
                         }
@@ -4672,6 +4691,7 @@ public class OverlayService extends Service {
         app.addView(settingRow(R.drawable.ic_menu, "悬浮球图标", ballIconLabel(settings.ballIcon), this::showBallIconDialog));
         app.addView(settingRow(R.drawable.ic_layers, "悬浮球样式", ballStyleLabel(settings.ballStyle), this::showBallStyleDialog));
         app.addView(settingRow(R.drawable.ic_sunset, "防熄屏", settings.keepAwake ? "已开启 · 屏幕保持常亮" : "已关闭 · 点击开启", this::toggleKeepAwake));
+        app.addView(settingRow(R.drawable.ic_layers, "浮球位置锁定", settings.ballPosLocked ? "已锁定 · 浮球不能拖动" : "未锁定 · 浮球可拖动", this::toggleBallLock));
         col.addView(app);
         col.addView(Ui.vspace(this, 8));
 
@@ -5007,6 +5027,15 @@ public class OverlayService extends Service {
         applyKeepAwakeToWindows();
         try { sendBroadcast(new Intent("com.sky.companion.MAIN_REFRESH")); } catch (Exception ignored) {}
         toast(settings.keepAwake ? "防熄屏已开启" : "防熄屏已关闭");
+        refreshContent();
+    }
+
+    /** 浮球位置锁定：主球和快捷球都不能拖动（点按功能照常），与歌词锁定互不影响 */
+    private void toggleBallLock() {
+        settings.ballPosLocked = !settings.ballPosLocked;
+        Prefs.saveSettings(this, settings);
+        try { sendBroadcast(new Intent("com.sky.companion.MAIN_REFRESH")); } catch (Exception ignored) {}
+        toast(settings.ballPosLocked ? "浮球位置已锁定（不能再拖动）" : "浮球位置已解锁（可拖动）");
         refreshContent();
     }
 

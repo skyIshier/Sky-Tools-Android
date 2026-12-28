@@ -1265,6 +1265,15 @@ public class MainActivity extends Activity {
         buildRoot();
     }
 
+    /** 浮球位置锁定：主球 + 快捷球不可拖动（点按功能照常）；与歌词锁定分开 */
+    private void toggleBallLock() {
+        settings.ballPosLocked = !settings.ballPosLocked;
+        Prefs.saveSettings(this, settings);
+        try { sendBroadcast(new Intent("com.sky.companion.OVERLAY_REFRESH")); } catch (Exception ignored) {}
+        Toast.makeText(this, settings.ballPosLocked ? "浮球位置已锁定（不能再拖动）" : "浮球位置已解锁（可拖动）", Toast.LENGTH_SHORT).show();
+        buildRoot();
+    }
+
     // ---------------- SETTINGS ----------------
     private View buildSettings() {
         LinearLayout col = Ui.col(this);
@@ -1281,6 +1290,7 @@ public class MainActivity extends Activity {
         perm.addView(settingRow(R.drawable.ic_layers, "悬浮窗开关", overlayToggleSub(), this::toggleOverlay));
         perm.addView(settingRow(R.drawable.ic_refresh, "忽略电池优化", "防止后台被清理", this::requestIgnoreBattery));
         perm.addView(settingRow(R.drawable.ic_sunset, "防熄屏", settings.keepAwake ? "已开启 · 屏幕保持常亮" : "已关闭 · 点击开启", this::toggleKeepAwake));
+        perm.addView(settingRow(R.drawable.ic_layers, "浮球位置锁定", settings.ballPosLocked ? "已锁定 · 浮球不能拖动" : "未锁定 · 浮球可拖动", this::toggleBallLock));
         perm.addView(settingRow(R.drawable.ic_bell, "通知权限", Build.VERSION.SDK_INT >= 33 ? "Android 13+ 需要，用于前台服务" : "当前系统无需申请", this::requestNotificationPermissionIfNeeded));
         col.addView(perm);
         col.addView(Ui.vspace(this, 12));

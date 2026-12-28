@@ -121,6 +121,7 @@ object Bus {
     /** 通知所有界面状态有变（歌曲 / 进度 / 歌词……） */
     @JvmStatic fun changed() {
         main.post {
+            QueueStore.saveAsync()   // 队列/当前歌变化都落一份持久化（去抖）
             for (l in listeners) {
                 try { l.onPlayerChanged() } catch (_: Exception) { }
             }
