@@ -3159,11 +3159,10 @@ public class OverlayService extends Service {
         host.addView(playRow, new FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM));
 
-        int sh0 = getResources().getDisplayMetrics().heightPixels;
         int w0 = com.sky.companion.music.MusicPrefs.getLyricWinW();
         int h0 = com.sky.companion.music.MusicPrefs.getLyricWinH();
         int[] mm0 = winMinSize();
-        if (w0 <= 0 || h0 <= 0) { w0 = Math.max(mm0[0], (int) (sw() * 0.80f)); h0 = Math.max(mm0[1], (int) (sh0 * 0.24f)); }
+        if (w0 <= 0 || h0 <= 0) { w0 = Math.max(mm0[0], (int) (ow() * 0.80f)); h0 = Math.max(mm0[1], (int) (oh() * 0.24f)); }
         w0 = Math.max(mm0[0], Math.min(ow() - Ui.dp(this, 4), w0));
         h0 = Math.max(mm0[1], Math.min(oh() - Ui.dp(this, 48), h0));
         WindowManager.LayoutParams p = baseParams(w0, h0, false);
@@ -3397,9 +3396,11 @@ public class OverlayService extends Service {
             }
         }
         if (maxLineW <= 0) maxLineW = (int) (sw() * 0.5f);
-        // 宽度允许自由缩窄：长句自动换行显示，不再用"最长一句一行"卡死宽度
-        int minW = Math.max(Ui.dp(this, 190), (int) (sw() * 0.32f));
-        minW = Math.min(minW, (int) (sw() * 0.96f));
+        // 宽度下限按「短边」算（竖屏的宽=横屏的高，同一物理边）：
+        // 之前用 sw()，横屏变成 32%×长边，旋转后窗口被强行加宽还右锚点左移
+        int base = Math.min(ow(), oh());
+        int minW = Math.max(Ui.dp(this, 190), (int) (base * 0.32f));
+        minW = Math.min(minW, ow() - Ui.dp(this, 8));
 
         int contentW = Math.max(Ui.dp(this, 40), minW - Ui.dp(this, 14) * 2 - Ui.dp(this, 4));
         // 按"上一句 + 当前句 + 下一句"的实际高度算三句（不是最大句×3，
@@ -3422,7 +3423,8 @@ public class OverlayService extends Service {
         }
         if (threeLineH <= 0) threeLineH = Ui.dp(this, 26) * 3;
         int minH = threeLineH + Ui.dp(this, 8) + Ui.dp(this, 4) * 2;
-        minH = Math.max(minH, (int) (sh() * 0.12f));
+        // 固定 dp 兜底（之前 12%×sh()：竖屏高横屏矮 → 竖屏多露半句、横屏整三句）
+        minH = Math.max(minH, Ui.dp(this, 108));
         minH = Math.min(minH, oh() - Ui.dp(this, 48));
         return new int[]{minW, minH};
     }
@@ -3619,8 +3621,10 @@ public class OverlayService extends Service {
         WindowManager.LayoutParams p = musicWinParams;
         boolean changed = false;
         if (p.width < mm[0]) {
-            if (p.x + p.width <= sw()) p.x = Math.max(0, p.x - (mm[0] - p.width));
-            p.width = Math.min(mm[0], (int) (sw() * 0.99f));
+            // 左上角锚定：只向右下长大，不平移位置（旧逻辑右锚点左移，
+            // 是「先开窗再点歌位置偏移」「旋转后向左偏」的来源之一）
+            p.width = Math.min(mm[0], ow() - Ui.dp(this, 4));
+            if (p.x + p.width > ow()) p.x = Math.max(0, ow() - p.width);
             changed = true;
         }
         if (p.height < mm[1]) {
