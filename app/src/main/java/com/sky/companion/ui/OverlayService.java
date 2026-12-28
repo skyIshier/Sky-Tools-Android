@@ -3530,26 +3530,25 @@ public class OverlayService extends Service {
         lyricUnlockChipParams = null;
     }
 
-    /** 调字号：重建内容后让窗口高度贴住内容（缩字号窗跟着变小，放大号跟着变大），下限仍是三行 */
+    /**
+     * 调字号：窗口高度按字号比例缩放——保持当前能看到几行就还是几行
+     * （字号大一档窗口就大那一档，小一档就小回来），下限仍是三行、上限不出屏。
+     * 绝不能去贴「全部歌词」的高度——那是几十句，窗口会直接撑满整屏。
+     */
     private void applyLyricFontSize(float sp) {
+        float old = com.sky.companion.music.MusicPrefs.getLyricSizeSp();
+        if (Math.abs(old - sp) < 0.01f) return;
         com.sky.companion.music.MusicPrefs.setLyricSizeSp(sp);
         rebuildMusicWindowContent();
-        if (musicWinRoot == null || musicWinParams == null || musicWinList == null) return;
-        final int gen = ++lyricFontGen;
-        musicWinList.post(() -> {
-            if (gen != lyricFontGen || musicWinParams == null || musicWinList == null) return;
-            int[] mm = winMinSize();
-            // 列表在 ScrollView 里按内容自然高度测量；再补 host 上下 10dp 内边距
-            int target = musicWinList.getHeight() + Ui.dp(this, 10) * 2;
-            target = Math.max(mm[1], Math.min(target, oh() - Ui.dp(this, 48)));
-            if (target != musicWinParams.height) {
-                musicWinParams.height = target;
-                try { wm.updateViewLayout(musicWinRoot, musicWinParams); } catch (Exception ignored) { }
-            }
-        });
+        if (musicWinRoot == null || musicWinParams == null) return;
+        int[] mm = winMinSize();
+        int target = Math.round(musicWinParams.height * (sp / old));
+        target = Math.max(mm[1], Math.min(target, oh() - Ui.dp(this, 48)));
+        if (target != musicWinParams.height) {
+            musicWinParams.height = target;
+            try { wm.updateViewLayout(musicWinRoot, musicWinParams); } catch (Exception ignored) { }
+        }
     }
-
-    private int lyricFontGen = 0;
 
     /** 重建浮窗歌词内容：完整滚动列表（缩到最小时窗口仍至少容纳三行），颜色跟随自定义 */
     private void rebuildMusicWindowContent() {
