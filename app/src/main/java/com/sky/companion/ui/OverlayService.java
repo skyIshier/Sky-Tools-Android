@@ -3383,48 +3383,16 @@ public class OverlayService extends Service {
         float scale = winTextScale();
         float baseSp = 13f * scale;
         float hiSp = baseSp * 1.15f;
-        float transSp = 10f * scale;
-        com.sky.companion.music.lyrics.Lyrics L = com.sky.companion.music.Bus.getLyrics();
-
-        android.graphics.Paint pt = new android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG);
-        pt.setTextSize(android.util.TypedValue.applyDimension(
-                android.util.TypedValue.COMPLEX_UNIT_SP, hiSp, getResources().getDisplayMetrics()));
-        int maxLineW = 0;
-        if (L != null) {
-            for (com.sky.companion.music.lyrics.LyricLine ln : L.getLines()) {
-                maxLineW = Math.max(maxLineW, (int) pt.measureText(ln.getText()));
-            }
-        }
-        if (maxLineW <= 0) maxLineW = (int) (sw() * 0.5f);
-        // 宽度下限按「短边」算（竖屏的宽=横屏的高，同一物理边）：
-        // 之前用 sw()，横屏变成 32%×长边，旋转后窗口被强行加宽还右锚点左移
         int base = Math.min(ow(), oh());
         int minW = Math.max(Ui.dp(this, 190), (int) (base * 0.32f));
         minW = Math.min(minW, ow() - Ui.dp(this, 8));
 
+        // 最小高度 = 字面上的三行（上一句 + 当前句[高亮字号] + 下一句）+ 间距与内边距。
+        // 绝不做换行测量——一测换行，窄窗里三句折成四五行，窗口就缩不到三句了。
         int contentW = Math.max(Ui.dp(this, 40), minW - Ui.dp(this, 14) * 2 - Ui.dp(this, 4));
-        // 按"上一句 + 当前句 + 下一句"的实际高度算三句（不是最大句×3，
-        // 否则普通句子矮时能塞进 4~5 句）。当前句按高亮字号算。
-        int threeLineH = 0;
-        if (L != null && !L.getLines().isEmpty()) {
-            int idx = Math.max(L.indexAt(com.sky.companion.music.Bus.livePosition()), 0);
-            int from = Math.max(0, idx - 1);
-            int to = Math.min(L.getLines().size() - 1, idx + 1);
-            for (int i = from; i <= to; i++) {
-                com.sky.companion.music.lyrics.LyricLine ln = L.getLines().get(i);
-                int h = Math.max(wrappedTextHeight(ln.getText(), baseSp, contentW),
-                        wrappedTextHeight(ln.getText(), hiSp, contentW));
-                if (ln.getTranslation() != null && !ln.getTranslation().isEmpty()) {
-                    h += Ui.dp(this, 2) + wrappedTextHeight(ln.getTranslation(), transSp, contentW);
-                }
-                h += Ui.dp(this, 6); // 与下一句的间隔
-                threeLineH += h;
-            }
-        }
-        if (threeLineH <= 0) threeLineH = Ui.dp(this, 26) * 3;
-        int minH = threeLineH + Ui.dp(this, 8) + Ui.dp(this, 4) * 2;
-        // 固定 dp 兜底（之前 12%×sh()：竖屏高横屏矮 → 竖屏多露半句、横屏整三句）
-        minH = Math.max(minH, Ui.dp(this, 108));
+        int rowBase = wrappedTextHeight("永", baseSp, contentW);
+        int rowHi = wrappedTextHeight("永", hiSp, contentW);
+        int minH = rowBase * 2 + rowHi + Ui.dp(this, 6) * 2 + Ui.dp(this, 8) + Ui.dp(this, 4) * 2;
         minH = Math.min(minH, oh() - Ui.dp(this, 48));
         return new int[]{minW, minH};
     }
