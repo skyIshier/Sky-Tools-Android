@@ -3387,8 +3387,7 @@ public class OverlayService extends Service {
         int rowBase = wrappedTextHeight("永", baseSp, contentW);
         int rowHi = wrappedTextHeight("永", hiSp, contentW);
         // host 自带上下 10dp 内边距，不计入就会把首尾歌词裁掉一点点
-        int minH = rowBase * 2 + rowHi + Ui.dp(this, 6) * 2 + Ui.dp(this, 8)
-                + Ui.dp(this, 4) * 2 + Ui.dp(this, 10) * 2;
+        int minH = rowBase * 2 + rowHi + Ui.dp(this, 6) * 2 + Ui.dp(this, 4) * 2 + Ui.dp(this, 10) * 2;
         minH = Math.min(minH, oh() - Ui.dp(this, 48));
         return new int[]{minW, minH};
     }
@@ -3646,10 +3645,16 @@ public class OverlayService extends Service {
         }
         if (idx >= 0 && idx < musicWinViews.size()) {
             final TextView tv = musicWinViews.get(idx);
+            final int fIdx = idx;
             musicWinScroll.post(() -> {
                 try {
-                    // 当前句居中：上下各露出完整的一句
-                    int target = Math.max(0, tv.getTop() - Math.max(0, (musicWinScroll.getHeight() - tv.getHeight()) / 2));
+                    // 上一句顶到可视区顶部（留 2dp 呼吸位）：可视区正好是
+                    // 上一句 + 当前句 + 下一句，几何居中会把更上一句露出一条缝
+                    int target = 0;
+                    if (fIdx > 0 && musicWinViews.size() > fIdx - 1) {
+                        TextView prev = musicWinViews.get(fIdx - 1);
+                        target = Math.max(0, prev.getTop() - Ui.dp(musicWinScroll.getContext(), 2));
+                    }
                     musicWinScroll.smoothScrollTo(0, target);
                 } catch (Exception ignored) { }
             });
