@@ -4538,9 +4538,8 @@ public class OverlayService extends Service {
             String magic = SkyData.dailyMagic(now);
             if (!magic.isEmpty()) col.addView(miniLine("免费魔法", magic));
             col.addView(Ui.vspace(this, 6));
-            SkyData.TravelStatus ts = SkyData.travelStatus(now);
-            if (ts.ongoing) col.addView(miniLine("复刻", "进行中 · 离开 " + SkyData.fmtDT(ts.currentEnd)));
-            else col.addView(miniLine("复刻", "到达 " + SkyData.fmtDT(ts.nextStart)));
+            // 复刻行：状态说清楚（进行中/已离开）+ 绝对时间，不再只丢一个「到达 06:00」让人猜
+            col.addView(miniLine("复刻", SkyData.travelBrief(now)));
         }
 
         miniCard = root;

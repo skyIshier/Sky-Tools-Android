@@ -193,6 +193,30 @@ public final class SkyData {
         return s;
     }
 
+    /** 日期 + 时刻（不含秒）：12月28日 12:00 */
+    public static String fmtDMHM(Calendar c) {
+        return String.format(Locale.US, "%d月%d日 %02d:%02d", c.get(Calendar.MONTH) + 1, c.get(Calendar.DAY_OF_MONTH), c.get(Calendar.HOUR_OF_DAY), c.get(Calendar.MINUTE));
+    }
+
+    /**
+     * 一句话复刻状态（带绝对时间，方便核对）：
+     * 进行中 → 「进行中 · 12月28日 12:00 离开 · 剩余 3小时20分」
+     * 已结束 → 「12月28日 12:00 已离开 · 下次 1月7日 06:00 到达」（下次在今天就写「今天」）
+     */
+    public static String travelBrief(Calendar now) {
+        TravelStatus ts = travelStatus(now);
+        boolean leaveToday = atMidnight(ts.currentEnd).equals(atMidnight(now));
+        boolean nextToday = atMidnight(ts.nextStart).equals(atMidnight(now));
+        if (ts.ongoing) {
+            long left = ts.currentEnd.getTimeInMillis() - now.getTimeInMillis();
+            String leave = leaveToday ? "今天 " + fmtTimeSec(ts.currentEnd).substring(0, 5) : fmtDMHM(ts.currentEnd);
+            return "进行中 · " + leave + " 离开 · 剩余 " + formatCountdown(left, false);
+        }
+        String head = fmtDMHM(ts.currentEnd) + " 已离开";
+        String next = (nextToday ? "今天 " + fmtTimeSec(ts.nextStart).substring(0, 5) : fmtDMHM(ts.nextStart)) + " 到达";
+        return head + " · 下次 " + next;
+    }
+
     /** Build list of all calendar events for the "活动倒计时" section. */
     public static class EventStatus {
         public String name, category, desc, countdown, status;
@@ -224,6 +248,8 @@ public final class SkyData {
         if (diffMs <= 0) return isEnd ? "即将结束" : "即将开始";
         long h = diffMs / 3600000, m = (diffMs % 3600000) / 60000, s = (diffMs % 60000) / 1000;
         String prefix = isEnd ? "剩余 " : "";
+        // 超过一天按「X天X小时」显示，101小时这种没法心算核对
+        if (h >= 24) return String.format(Locale.US, "%s%d天%d小时%02d分", prefix, h / 24, h % 24, m);
         if (h > 0) return String.format(Locale.US, "%s%d小时%02d分%02d秒", prefix, h, m, s);
         if (m > 0) return String.format(Locale.US, "%s%d分%02d秒", prefix, m, s);
         return String.format(Locale.US, "%s%d秒", prefix, s);
@@ -453,20 +479,30 @@ public final class SkyData {
         return s;
     }
 
-    /** "正在坠落 · 剩余 MM:SS" / "距离下一场: ..." / "今日坠落已结束" as in sky-tools.html. */
+    /**
+     * 倒计时文案（带目标时刻，方便核对）：
+     * 「正在坠落 · 15:00 结束 · 剩余 32分10秒」
+     * 「下一场 14:08 · 还有 2小时05分」
+     * 「今日坠落已结束」
+     */
     public static String fallCountdownText(Calendar now) {
         FallStatus s = fallStatus(now);
         long nowMs = now.getTimeInMillis();
         if (s.ongoing) {
+            Calendar end = Calendar.getInstance(CN, Locale.CHINA);
+            end.setTimeInMillis(s.endMs);
             long diff = s.endMs - nowMs;
             long m = (diff % 3600000) / 60000, sec = (diff % 60000) / 1000;
-            return String.format(Locale.US, "正在坠落 · 剩余 %02d:%02d", m, sec);
+            return String.format(Locale.US, "正在坠落 · %02d:%02d 结束 · 剩余 %d分%02d秒",
+                    end.get(Calendar.HOUR_OF_DAY), end.get(Calendar.MINUTE), m, sec);
         }
         if (s.ended || s.nextStartMs <= 0) return "今日坠落已结束";
+        Calendar nx = Calendar.getInstance(CN, Locale.CHINA);
+        nx.setTimeInMillis(s.nextStartMs);
         long diff = s.nextStartMs - nowMs;
-        long hh = diff / 3600000, m = (diff % 3600000) / 60000, sec = (diff % 60000) / 1000;
-        if (hh > 0) return String.format(Locale.US, "距离下一场: %d小时%02d分钟", hh, m);
-        if (m > 0) return String.format(Locale.US, "距离下一场: %d分%02d秒", m, sec);
-        return String.format(Locale.US, "距离下一场: %d秒", sec);
+        long hh = diff / 3600000, m = (diff % 3600000) / 60000;
+        String when = String.format(Locale.US, "%02d:%02d", nx.get(Calendar.HOUR_OF_DAY), nx.get(Calendar.MINUTE));
+        if (hh > 0) return String.format(Locale.US, "下一场 %s · 还有 %d小时%02d分", when, hh, m);
+        return String.format(Locale.US, "下一场 %s · 还有 %d分%02d秒", when, m, diff % 60000 / 1000);
     }
 }
