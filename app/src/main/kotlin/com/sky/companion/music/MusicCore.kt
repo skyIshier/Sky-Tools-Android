@@ -92,6 +92,15 @@ object MusicPrefs {
         get() = sp.getInt("lyric_win_y", Int.MIN_VALUE)
         set(v) = sp.edit().putInt("lyric_win_y", v).apply()
 
+    /** 歌词浮窗位置（真实屏宽高的百分比）：旋转/重启都按比例还原，不会漂 */
+    @JvmStatic var lyricWinFx: Float
+        get() = sp.getFloat("lyric_win_fx", -1f)
+        set(v) = sp.edit().putFloat("lyric_win_fx", v).apply()
+
+    @JvmStatic var lyricWinFy: Float
+        get() = sp.getFloat("lyric_win_fy", -1f)
+        set(v) = sp.edit().putFloat("lyric_win_fy", v).apply()
+
     @JvmStatic var lyricY: Int
         get() = sp.getInt("lyric_y", Int.MIN_VALUE)
         set(v) = sp.edit().putInt("lyric_y", v).apply()
