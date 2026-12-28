@@ -3107,15 +3107,9 @@ public class OverlayService extends Service {
         musicWinTitle.setSingleLine(true);
         musicWinTitle.setShadowLayer(4, 2, 2, 0xCC000000);
         head.addView(musicWinTitle, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1));
-        head.addView(winChip("A-", v -> {
-            com.sky.companion.music.MusicPrefs.setLyricSizeSp(Math.max(13f, com.sky.companion.music.MusicPrefs.getLyricSizeSp() - 2f));
-            rebuildMusicWindowContent();
-        }));
+        head.addView(winChip("A-", v -> applyLyricFontSize(Math.max(13f, com.sky.companion.music.MusicPrefs.getLyricSizeSp() - 2f))));
         head.addView(Ui.hspace(this, 6));
-        head.addView(winChip("A+", v -> {
-            com.sky.companion.music.MusicPrefs.setLyricSizeSp(Math.min(42f, com.sky.companion.music.MusicPrefs.getLyricSizeSp() + 2f));
-            rebuildMusicWindowContent();
-        }));
+        head.addView(winChip("A+", v -> applyLyricFontSize(Math.min(42f, com.sky.companion.music.MusicPrefs.getLyricSizeSp() + 2f))));
         head.addView(Ui.hspace(this, 6));
         head.addView(winChip("颜色", v -> showLyricColorPrompt()));
         head.addView(Ui.hspace(this, 6));
@@ -3392,7 +3386,9 @@ public class OverlayService extends Service {
         int contentW = Math.max(Ui.dp(this, 40), minW - Ui.dp(this, 14) * 2 - Ui.dp(this, 4));
         int rowBase = wrappedTextHeight("永", baseSp, contentW);
         int rowHi = wrappedTextHeight("永", hiSp, contentW);
-        int minH = rowBase * 2 + rowHi + Ui.dp(this, 6) * 2 + Ui.dp(this, 8) + Ui.dp(this, 4) * 2;
+        // host 自带上下 10dp 内边距，不计入就会把首尾歌词裁掉一点点
+        int minH = rowBase * 2 + rowHi + Ui.dp(this, 6) * 2 + Ui.dp(this, 8)
+                + Ui.dp(this, 4) * 2 + Ui.dp(this, 10) * 2;
         minH = Math.min(minH, oh() - Ui.dp(this, 48));
         return new int[]{minW, minH};
     }
@@ -3535,7 +3531,28 @@ public class OverlayService extends Service {
         lyricUnlockChipParams = null;
     }
 
-    /** 重建浮窗歌词内容：完整滚动列表（缩到最小时窗口仍至少容纳两句），颜色跟随自定义 */
+    /** 调字号：重建内容后让窗口高度贴住内容（缩字号窗跟着变小，放大号跟着变大），下限仍是三行 */
+    private void applyLyricFontSize(float sp) {
+        com.sky.companion.music.MusicPrefs.setLyricSizeSp(sp);
+        rebuildMusicWindowContent();
+        if (musicWinRoot == null || musicWinParams == null || musicWinList == null) return;
+        final int gen = ++lyricFontGen;
+        musicWinList.post(() -> {
+            if (gen != lyricFontGen || musicWinParams == null || musicWinList == null) return;
+            int[] mm = winMinSize();
+            // 列表在 ScrollView 里按内容自然高度测量；再补 host 上下 10dp 内边距
+            int target = musicWinList.getHeight() + Ui.dp(this, 10) * 2;
+            target = Math.max(mm[1], Math.min(target, oh() - Ui.dp(this, 48)));
+            if (target != musicWinParams.height) {
+                musicWinParams.height = target;
+                try { wm.updateViewLayout(musicWinRoot, musicWinParams); } catch (Exception ignored) { }
+            }
+        });
+    }
+
+    private int lyricFontGen = 0;
+
+    /** 重建浮窗歌词内容：完整滚动列表（缩到最小时窗口仍至少容纳三行），颜色跟随自定义 */
     private void rebuildMusicWindowContent() {
         LinearLayout list = musicWinList;
         if (list == null) return;
