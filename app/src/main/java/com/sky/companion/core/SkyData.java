@@ -157,8 +157,10 @@ public final class SkyData {
             Calendar startDay = atMidnight(start);
             if (startDay.equals(key)) return "复刻到达";
             Calendar leave = (Calendar) start.clone();
+            // Java DAY_OF_WEEK 周日=1..周六=7（JS getDay 周日=0..周六=6），
+            // 距下周一的天数要用 (9-dow)%7，用 (8-dow) 会少一天 → 复刻离开提前一天
             int dow = start.get(Calendar.DAY_OF_WEEK); // Sunday=1
-            int daysToMon = (8 - dow) % 7; if (daysToMon == 0) daysToMon = 7;
+            int daysToMon = (9 - dow) % 7; if (daysToMon == 0) daysToMon = 7;
             leave.add(Calendar.DAY_OF_MONTH, daysToMon);
             leave.set(Calendar.HOUR_OF_DAY, 12); leave.set(Calendar.MINUTE, 0);
             if (atMidnight(leave).equals(key)) return "复刻离开";
@@ -180,8 +182,9 @@ public final class SkyData {
         Calendar start = (Calendar) a.clone();
         start.add(Calendar.DAY_OF_MONTH, (int) (idx * 14));
         Calendar leave = (Calendar) start.clone();
+        // 同上：(9-dow)%7 才是「距下周一」；旧公式少一天，导致进行中提前结束/离开日提前
         int dow = start.get(Calendar.DAY_OF_WEEK);
-        int daysToMon = (8 - dow) % 7; if (daysToMon == 0) daysToMon = 7;
+        int daysToMon = (9 - dow) % 7; if (daysToMon == 0) daysToMon = 7;
         leave.add(Calendar.DAY_OF_MONTH, daysToMon);
         leave.set(Calendar.HOUR_OF_DAY, 12); leave.set(Calendar.MINUTE, 0); leave.set(Calendar.SECOND, 0); leave.set(Calendar.MILLISECOND, 0);
         s.currentStart = start; s.currentEnd = leave;
