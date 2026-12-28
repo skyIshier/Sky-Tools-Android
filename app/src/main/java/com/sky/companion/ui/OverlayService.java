@@ -3302,6 +3302,10 @@ public class OverlayService extends Service {
         if (musicWinLockBtn != null)
             musicWinLockBtn.setVisibility(com.sky.companion.music.MusicPrefs.getLyricLocked()
                     ? View.GONE : View.VISIBLE);
+        // 缩放手柄：锁定（穿透）时一并隐藏——反正点不到，留着只会让人困惑；解锁后恢复
+        if (musicWinGrip != null)
+            musicWinGrip.setVisibility(com.sky.companion.music.MusicPrefs.getLyricLocked()
+                    ? View.GONE : View.VISIBLE);
     }
 
     /** 右下角手柄拖动缩放：右上角固定，往右下拉变大、往左上拉变小；下限保证两句歌词且不截断 */
