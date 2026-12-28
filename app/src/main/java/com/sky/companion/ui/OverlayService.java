@@ -125,6 +125,7 @@ public class OverlayService extends Service {
     private View musicWinView = null;
     private View musicWinRoot = null;
     private View musicWinGrip = null;
+    private boolean winGeomGesture = false;   // 拖动/缩放进行中：暂停位置自愈
     private View musicWinHead = null;
     private View musicWinPlayRow = null;
     private ImageView musicWinPlayIcon = null;
@@ -3170,6 +3171,9 @@ public class OverlayService extends Service {
                     ? com.sky.companion.music.MusicPrefs.getLyricWinX() : (int) (ow() * 0.07f);
             p.y = com.sky.companion.music.MusicPrefs.getLyricWinY() != Integer.MIN_VALUE
                     ? com.sky.companion.music.MusicPrefs.getLyricWinY() : (int) (oh() * 0.24f);
+            // 立刻种下百分比：锁定（穿透）的窗口拖不了，没有这个基准旋转就会漂
+            com.sky.companion.music.MusicPrefs.setLyricWinFx(p.x / Math.max(1, ow()));
+            com.sky.companion.music.MusicPrefs.setLyricWinFy(p.y / Math.max(1, oh()));
         }
         // 窗口根容器：host 内容 + 右下角悬浮缩放手柄（不占布局）
         FrameLayout wrap = new FrameLayout(this);
@@ -3318,6 +3322,7 @@ public class OverlayService extends Service {
                 case MotionEvent.ACTION_DOWN:
                     downX[0] = e.getRawX(); downY[0] = e.getRawY();
                     startW[0] = p.width; startH[0] = p.height; startX[0] = p.x; startY[0] = p.y;
+                    winGeomGesture = true;
                     return true;
                 case MotionEvent.ACTION_MOVE: {
                     float dx = e.getRawX() - downX[0], dy = e.getRawY() - downY[0];
@@ -3331,6 +3336,7 @@ public class OverlayService extends Service {
                     return true;
                 }
                 case MotionEvent.ACTION_UP:
+                    winGeomGesture = false;
                     com.sky.companion.music.MusicPrefs.setLyricWinW(p.width);
                     com.sky.companion.music.MusicPrefs.setLyricWinH(p.height);
                     musicWinCur = -1;
@@ -3409,6 +3415,7 @@ public class OverlayService extends Service {
                 case MotionEvent.ACTION_DOWN:
                     downX[0] = e.getRawX(); downY[0] = e.getRawY();
                     startX[0] = p.x; startY[0] = p.y; moved[0] = false;
+                    winGeomGesture = true;
                     return true;
                 case MotionEvent.ACTION_MOVE: {
                     float dx = e.getRawX() - downX[0], dy = e.getRawY() - downY[0];
@@ -3427,7 +3434,9 @@ public class OverlayService extends Service {
                         com.sky.companion.music.MusicPrefs.setLyricWinY(p.y);
                         com.sky.companion.music.MusicPrefs.setLyricWinFx(p.x / Math.max(1, ow()));
                         com.sky.companion.music.MusicPrefs.setLyricWinFy(p.y / Math.max(1, oh()));
+                        winGeomGesture = false;
                     } else {
+                        winGeomGesture = false;
                         toggleWinChrome();
                     }
                     return true;
