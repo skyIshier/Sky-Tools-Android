@@ -1504,7 +1504,7 @@ public class MainActivity extends Activity {
             animRow.addView(b, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1));
         }
         box.addView(animRow);
-        box.addView(Ui.tv(this, "设置后立即生效（悬浮窗歌词条 / 歌词浮窗 / 主界面歌词）", 11, Ui.ink2(this)));
+        box.addView(Ui.tv(this, "设置后立即生效（歌词浮窗 / 主界面歌词）", 11, Ui.ink2(this)));
         dialog().setTitle("歌词外观与动态效果").setView(box)
                 .setPositiveButton("完成", (d, w) -> { buildRoot(); notifyAppearanceChanged(); })
                 .show();
