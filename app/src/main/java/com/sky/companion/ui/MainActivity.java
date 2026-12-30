@@ -1381,14 +1381,6 @@ public class MainActivity extends Activity {
         col.addView(Ui.vspace(this, 12));
 
 
-        LinearLayout daily = Ui.card(this, 16);
-        daily.addView(Ui.tv(this, "每日任务（Shizuku 键值）", 15, Ui.ink(this), Typeface.BOLD));
-        daily.addView(Ui.tv(this, "状态：" + SkyShizukuKeySender.statusText() + "\n通过 Shizuku 挂载常驻虚拟键盘发送真实左 Shift；从应用触发会先拉起光遇。", 11, Ui.ink2(this)));
-        daily.addView(Ui.vspace(this, 8));
-        daily.addView(Ui.iconBtn(this, R.drawable.ic_play, "查看每日任务", true, v -> sendDailyTask()));
-        col.addView(daily);
-        col.addView(Ui.vspace(this, 12));
-
         LinearLayout about = Ui.card(this, 16);
         String verName = "1.26.0";
         try { verName = getPackageManager().getPackageInfo(getPackageName(), 0).versionName; } catch (Exception ignored) {}

@@ -4452,18 +4452,6 @@ public class OverlayService extends Service {
         col.addView(Ui.vspace(this, 8));
 
 
-        LinearLayout daily = Ui.card(this, 12);
-        daily.addView(Ui.tv(this, "每日任务（Shizuku 键值）", 13, Ui.ink(this), Typeface.BOLD));
-        daily.addView(Ui.tv(this, "状态：" + SkyShizukuKeySender.statusText() + "\n通过 Shizuku 挂载常驻虚拟键盘，向光遇发送真实左 Shift 键值（同 PC 版）。", 10, Ui.ink2(this)));
-        daily.addView(Ui.vspace(this, 6));
-        LinearLayout dr = Ui.row(this);
-        dr.addView(Ui.iconBtn(this, R.drawable.ic_play, "查看每日任务", true, v -> runDailyAction()), new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1));
-        dr.addView(Ui.hspace(this, 6));
-        dr.addView(Ui.iconBtn(this, R.drawable.ic_settings, "授权 Shizuku", false, v -> shizukuAuthorize()), new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1));
-        daily.addView(dr);
-        col.addView(daily);
-        col.addView(Ui.vspace(this, 8));
-
         LinearLayout qa = Ui.card(this, 12);
         LinearLayout qh = Ui.row(this);
         qh.addView(Ui.tv(this, "快捷浮球", 13, Ui.ink(this), Typeface.BOLD), new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1));
