@@ -18,7 +18,8 @@ SkyTools 是一款《光·遇》（Sky: Children of the Light）玩家的 Androi
   - 独立快捷浮球：与主球互不影响，可单独运行；支持 11 种内置图标 + 相册自定义图标、独立大小与配色、拖动保存位置
   - 快捷操作：每日任务、今日任务 / 日历迷你卡、返回 / 主页 / 最近任务 / 通知栏，以及打开指定面板页
   - 主界面 / 悬浮窗全部使用 iOS 风格底部 Action Sheet 与弹性动效
-- **活动日历**：活动日、复刻、特殊事件（碎石 / 红石雨等），日期详情与倒计时
+- **活动日历**：活动日、复刻、特殊事件（碎石 / 红石雨等），遇境 / 云巢天气与
+  下次变化倒计时、碎石降落实时倒计时，日期详情
 - **光翼查询**：输入角色短 ID，按 Cloudflare 主线 → 国内备用 → 旧接口自动切换查询并缓存结果
 - **身高测算**：屏幕识别二维码或手动粘贴二维码内容，自动解析身高号数与角色 ID；结果支持一键复制或生成分享截图
 - **二维码识别**：识别时自动隐藏全部悬浮窗，识别完成后恢复
@@ -27,13 +28,19 @@ SkyTools 是一款《光·遇》（Sky: Children of the Light）玩家的 Androi
   - 一个搜索框同时搜三个平台，结果按音源分节；发现页聚合三源推荐与榜单
   - 登录：扫码 / 手机号+密码（网易云）/ 粘贴 Cookie / 内置浏览器官网登录
   - 播放：封面进度条、随机循环、音质切换、下一首预取、多源自动兜底
-  - 队列：下一首播放 / 加入队列 / 删除清空 / 歌单整单加入
-  - 歌词：逐字扫光歌词条 + 滚动歌词浮窗（透明、可拖动、右下角缩放、缩到最小仍显示两句，
-    带上一首/播放暂停/下一首控制，字号/颜色/扫光速度可调）
+  - 队列：下一首播放 / 加入队列 / 删除清空 / 歌单整单加入；退后台或被系统清理后
+    自动恢复队列与播到哪首（恢复为暂停，点播放继续）
+  - 歌词浮窗：整页滚动歌词（当前行高亮居中），透明 / 可拖动 / 右下角缩放 /
+    锁定穿透，最小仍保三句，A-/A+ 字号、文字色、高亮扫光与速度可调
   - 长按歌曲可加入歌单、查看歌手、查看专辑
   - VIP 歌曲统一标记；悬浮窗音乐页五视图（播放/歌词/发现/搜索/队列）
 - **断网丢包快捷开关**：本地 VPN 黑洞让全部流量丢包（不等同关数据开关），
-  主界面 / 悬浮窗 / 快捷浮球都能一键开或关，SkyTools 自身不受影响
+  主界面 / 悬浮窗 / 快捷浮球都能一键开或关，状态三处互通，SkyTools 自身不受影响
+- **防熄屏 / 浮球位置锁定**：需要时保持屏幕常亮；锁定后浮球不可拖动（防误碰）
+- **悬浮窗位置记忆**：横竖屏各记一套，按真实屏幕百分比存取 + 心跳自愈——
+  旋转 / 重启 / 被杀后精确还原
+- **应用内更新（v1.31.0 起）**：设置 → 关于 → 检测新版；应用内下载安装
+  （直连失败自动切镜像源、断点续传、下载后校验官方签名），或跳过指定版本
 - **外观**：浅色 / 深色 / 跟随系统，10 种强调色，自定义背景图与不透明度，
   歌词文字色与高亮色自定义、扫光动态开关与速度
 
@@ -49,6 +56,7 @@ SkyTools 是一款《光·遇》（Sky: Children of the Light）玩家的 Androi
 1. 前往 [Releases](../../releases/latest) 下载最新 APK 并安装
 2. 首次打开按引导授予悬浮窗 / 通知权限
 3. 使用每日任务前：安装并启动 Shizuku，在设置页完成授权
+4. 已装旧版：设置 → 关于 → 检测新版，直接应用内更新
 
 ## 构建
 
@@ -58,7 +66,7 @@ SkyTools 是一款《光·遇》（Sky: Children of the Light）玩家的 Androi
 # 产物：app/build/outputs/apk/debug/app-debug.apk
 ```
 
-- Gradle 8.7 / AGP 8.6.1 / JDK 17
+- Gradle 8.7 / AGP 8.6.1 / JDK 17；Release 构建启用 R8 混淆
 - 第三方依赖以本地 jar 形式放在 `app/libs/`（Shizuku 13.1.5、ZXing 3.5.2）
 
 ## 源码结构
@@ -71,7 +79,12 @@ app/src/main/java/com/sky/companion/
 │   ├── DailyTrigger.java   「查看每日任务」触发链（拉起光遇 → 发送键值）
 │   ├── WingsClient.java    光翼查询客户端（多线路）
 │   ├── QrUtil.java         二维码解码
-│   └── HeightDecoder.java  身高二维码解析
+│   ├── HeightDecoder.java  身高二维码解析
+│   ├── HeightShare.java    身高结果分享卡片
+│   ├── UpdateKit.java      应用内更新（检查 / 下载 / 备用源 / 断点续传）
+│   ├── ApkProvider.java    系统安装器对接
+│   ├── NetBlackhole.java + BlackholeVpnService.java   断网丢包
+│   └── KeepAwake.java      防熄屏
 ├── ui/       界面与系统组件
 │   ├── MainActivity.java   主界面
 │   ├── OverlayService.java 悬浮球 / 面板 / 快捷浮球 / 迷你卡
@@ -83,6 +96,15 @@ app/src/main/java/com/sky/companion/
 └── shizuku/  Shizuku 特权通道
     ├── VkbdSession.java            libvkbd.so 常驻会话
     └── SkyShizukuKeySender.java    UHID 左 Shift 键值发送器
+```
+
+```
+app/src/main/kotlin/com/sky/companion/music/
+├── Bus.kt / QueueStore.kt      播放状态总线 / 队列持久化
+├── player/PlayerService.kt     播放服务（预取 / 换源兜底 / MediaSession）
+├── music/                      网易云 / QQ / 酷狗三音源实现
+├── net/                        HTTP / JSON / Weapi 加密 / QQ 授权通道
+└── lyrics/Lyrics.kt            逐字歌词解析（yrc / KRC / LRC）
 ```
 
 ## 致谢
