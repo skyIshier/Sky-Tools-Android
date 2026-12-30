@@ -181,18 +181,31 @@ public final class Sheet {
                             Math.max(Ui.dp(a, 120), contentH)));
                     sc.setVerticalScrollBarEnabled(true);
                 }
-                if (!TextUtils.isEmpty(positiveText)) {
+                if (!TextUtils.isEmpty(positiveText) || !TextUtils.isEmpty(neutralText)) {
                     card.addView(hairline(a));
-                    TextView pos = Ui.tv(a, positiveText, 16, Ui.blue(a), android.graphics.Typeface.BOLD);
-                    pos.setGravity(Gravity.CENTER);
-                    pos.setMinHeight(Ui.dp(a, 50));
-                    pos.setBackground(Ui.pressable(a, Ui.round(a, Color.TRANSPARENT, 14), 14));
-                    pos.setOnClickListener(v -> {
-                        v.performHapticFeedback(android.view.HapticFeedbackConstants.VIRTUAL_KEY);
-                        dialog.dismiss();
-                        if (positiveListener != null) positiveListener.onClick(dialog, DialogInterface.BUTTON_POSITIVE);
-                    });
-                    card.addView(pos);
+                    if (!TextUtils.isEmpty(positiveText) && !TextUtils.isEmpty(neutralText)) {
+                        // two actions side by side: neutral (left) + positive (right)
+                        card.addView(buttonRow(a, dialog));
+                    } else {
+                        boolean pos = !TextUtils.isEmpty(positiveText);
+                        String text = pos ? positiveText : neutralText;
+                        int color = pos ? Ui.blue(a) : Ui.ink2(a);
+                        int which = pos ? DialogInterface.BUTTON_POSITIVE : DialogInterface.BUTTON_NEUTRAL;
+                        TextView btn = Ui.tv(a, text, 16, color, android.graphics.Typeface.BOLD);
+                        btn.setGravity(Gravity.CENTER);
+                        btn.setMinHeight(Ui.dp(a, 50));
+                        btn.setBackground(Ui.pressable(a, Ui.round(a, Color.TRANSPARENT, 14), 14));
+                        btn.setOnClickListener(v -> {
+                            v.performHapticFeedback(android.view.HapticFeedbackConstants.VIRTUAL_KEY);
+                            dialog.dismiss();
+                            if (pos) {
+                                if (positiveListener != null) positiveListener.onClick(dialog, which);
+                            } else if (neutralListener != null) {
+                                neutralListener.onClick(dialog, which);
+                            }
+                        });
+                        card.addView(btn);
+                    }
                 }
             }
             wrap.addView(card);
