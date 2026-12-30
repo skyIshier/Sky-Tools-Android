@@ -12,8 +12,8 @@ android {
         applicationId = "com.sky.companion"
         minSdk = 26
         targetSdk = 34
-        versionCode = 82
-        versionName = "1.30.1"
+        versionCode = 83
+        versionName = "1.31.0"
     }
 
     compileOptions {
@@ -27,7 +27,7 @@ android {
 
     buildTypes {
         release {
-            isMinifyEnabled = false
+            isMinifyEnabled = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
             signingConfig = signingConfigs.getByName("debug")
         }
@@ -35,6 +35,7 @@ android {
 
     lint {
         abortOnError = false
+        checkReleaseBuilds = false
     }
 
     packaging {

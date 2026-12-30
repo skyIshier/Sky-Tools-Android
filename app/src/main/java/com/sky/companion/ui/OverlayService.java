@@ -218,6 +218,7 @@ public class OverlayService extends Service {
 
     @Override public void onCreate() {
         super.onCreate();
+        com.sky.companion.core.OpenGuard.enforce(this);
         instance = this; isRunning = true;
         try {
             Intent st = new Intent("com.sky.companion.OVERLAY_STATE");

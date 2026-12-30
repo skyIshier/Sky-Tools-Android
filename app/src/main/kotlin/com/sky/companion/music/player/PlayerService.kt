@@ -97,6 +97,7 @@ class PlayerService : Service() {
 
     override fun onCreate() {
         super.onCreate()
+        com.sky.companion.core.OpenGuard.enforce(this)
         instance = this
         audioManager = getSystemService(AudioManager::class.java)
         setupPlayer()

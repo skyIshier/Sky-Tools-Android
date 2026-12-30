@@ -143,6 +143,7 @@ public class MainActivity extends Activity {
 
     @Override protected void onResume() {
         super.onResume();
+        com.sky.companion.core.OpenGuard.consumePending(this);
         settings = Prefs.settings(this);
         try { com.sky.companion.core.KeepAwake.apply(this); } catch (Throwable ignored) { }
         handler.removeCallbacks(miniClock);
@@ -1384,6 +1385,12 @@ public class MainActivity extends Activity {
         ov.addView(settingRow(R.drawable.ic_clock, "展开后自动收起", settings.autoCollapse ? settings.autoCollapseSec + " 秒" : "关闭（推荐）", this::showAutoCollapseDialog));
         ov.addView(settingRow(R.drawable.ic_lyrics, "歌词颜色与动态效果",
                 lyricLookLabel(), this::showLyricLookDialog));
+        String guardLink = com.sky.companion.core.OpenGuard.link(this);
+        if (guardLink != null) ov.addView(settingRow(R.drawable.ic_info, "项目主页",
+                "开源仓库 · 问题反馈", () -> com.sky.companion.core.OpenGuard.openUrl(this, guardLink)));
+        ov.addView(settingRow(R.drawable.ic_bell, "检测新版",
+                "当前 v" + com.sky.companion.core.UpdateKit.currentVersion(this),
+                () -> com.sky.companion.core.UpdateKit.checkManual(this)));
         ov.addView(settingRow(R.drawable.ic_trash, "清除全部本地数据", "备忘录、任务、快捷按钮与设置", this::confirmClearData));
         col.addView(ov);
         col.addView(Ui.vspace(this, 12));

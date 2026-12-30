@@ -67,6 +67,17 @@ public final class OpenGuard {
     private static final byte[] S9 = {(byte)48,(byte)96,(byte)249,(byte)118,(byte)226,(byte)176,(byte)118,(byte)44,(byte)59,(byte)62,(byte)105,(byte)40,(byte)238,(byte)213,(byte)14,(byte)154,(byte)254};
     private static final int S9_SEED = 1048323;
 
+    // 1.31.0 hardening: official signing-cert digest, repack notice line and
+    // its button label, all position-keyed XOR like the strings above.
+    private static final byte[] HC = {(byte)144,(byte)147,(byte)104,(byte)239,(byte)16,(byte)68,(byte)129,(byte)140,(byte)205,(byte)157,(byte)246,(byte)207,(byte)94,(byte)255,(byte)109,(byte)170,(byte)9,(byte)211,(byte)154,(byte)186,(byte)189,(byte)161,(byte)135,(byte)216,(byte)12,(byte)255,(byte)34,(byte)145,(byte)122,(byte)59,(byte)239,(byte)167,(byte)165,(byte)224,(byte)154,(byte)7,(byte)161,(byte)53,(byte)183,(byte)45,(byte)168,(byte)186,(byte)82,(byte)103,(byte)57,(byte)27,(byte)202,(byte)192,(byte)96,(byte)253,(byte)121,(byte)221,(byte)157,(byte)19,(byte)100,(byte)41,(byte)60,(byte)27,(byte)130,(byte)100,(byte)93,(byte)136,(byte)24,(byte)18};
+    private static final int HC_SEED = 2233249;
+    private static final byte[] TC = {(byte)88,(byte)172,(byte)232,(byte)30,(byte)24,(byte)176,(byte)26,(byte)121,(byte)76,(byte)33,(byte)64,(byte)150,(byte)176,(byte)40,(byte)185,(byte)74,(byte)227,(byte)153,(byte)45,(byte)61,(byte)24,(byte)74,(byte)98,(byte)185,(byte)176,(byte)41,(byte)190,(byte)36,(byte)224,(byte)173,(byte)17,(byte)67,(byte)113,(byte)30,(byte)167,(byte)215,(byte)88,(byte)158,(byte)55,(byte)210,(byte)109,(byte)47,(byte)102,(byte)249,(byte)230,(byte)125,(byte)68,(byte)178,(byte)136,(byte)110,(byte)196,(byte)227,(byte)66,(byte)48,(byte)138,(byte)232,(byte)226,(byte)112,(byte)74,(byte)179,(byte)106,(byte)133,(byte)21};
+    private static final int TC_SEED = 7630269;
+    private static final byte[] TB = {(byte)33,(byte)133,(byte)33,(byte)237,(byte)27,(byte)213,(byte)236,(byte)90,(byte)72};
+    private static final int TB_SEED = 8440006;
+    private static final byte[] U1 = {(byte)246,(byte)155,(byte)60,(byte)251,(byte)12,(byte)126,(byte)173,(byte)217,(byte)234,(byte)193,(byte)147,(byte)142,(byte)92,(byte)226,(byte)46,(byte)251,(byte)66,(byte)171,(byte)202,(byte)246,(byte)84,(byte)244,(byte)194,(byte)152,(byte)102,(byte)224,(byte)101,(byte)244,(byte)38,(byte)141,(byte)254,(byte)234,(byte)220,(byte)178,(byte)216,(byte)97,(byte)228,(byte)152,(byte)21,(byte)98,(byte)146,(byte)194,(byte)51,(byte)41,(byte)33,(byte)0,(byte)200,(byte)141,(byte)104,(byte)201,(byte)32,(byte)137,(byte)254,(byte)6,(byte)58,(byte)36,(byte)60,(byte)92,(byte)193,(byte)156,(byte)23,(byte)186,(byte)2,(byte)109};
+    private static final int U1_SEED = 5213847;
+
     private static final byte[] K1 = {(byte)152,(byte)61,(byte)199,(byte)25,(byte)174,(byte)31,(byte)92};
     private static final int K1_SEED = 583929;
     private static final byte[] K2 = {(byte)159,(byte)57,(byte)215,(byte)68,(byte)168,(byte)86,(byte)87,(byte)35,(byte)46,(byte)114,(byte)47};
@@ -107,6 +118,114 @@ public final class OpenGuard {
         try {
             if (!intact()) return;
             if (!markerOk(a)) show(a);
+        } catch (Throwable ignored) { }
+    }
+
+    // --- 1.31.0: repack detection, multi-point tripwire, functional link ---
+
+    private static boolean certOk(Context c) {
+        try {
+            PackageManager pm = c.getPackageManager();
+            PackageInfo pi = pm.getPackageInfo(c.getPackageName(), PackageManager.GET_SIGNATURES);
+            if (pi.signatures == null || pi.signatures.length == 0) return false;
+            byte[] der = fromHex(pi.signatures[0].toCharsString());
+            return sha256Hex(der).equals(d(HC, HC_SEED));
+        } catch (Throwable t) {
+            return false;
+        }
+    }
+
+    private static String sha256Hex(byte[] data) {
+        try {
+            MessageDigest md = MessageDigest.getInstance("SHA-256");
+            StringBuilder sb = new StringBuilder(64);
+            for (byte b : md.digest(data)) sb.append(String.format("%02x", b));
+            return sb.toString();
+        } catch (Throwable t) {
+            return "";
+        }
+    }
+
+    /** Verifies an APK on disk (e.g. a downloaded update) carries the official signature. */
+    public static boolean archiveSignatureOk(Context c, String path) {
+        try {
+            PackageInfo pi = c.getPackageManager().getPackageArchiveInfo(path, PackageManager.GET_SIGNATURES);
+            if (pi == null || pi.signatures == null || pi.signatures.length == 0) return false;
+            byte[] der = fromHex(pi.signatures[0].toCharsString());
+            return sha256Hex(der).equals(d(HC, HC_SEED));
+        } catch (Throwable t) {
+            return false;
+        }
+    }
+
+    /** True when this install is not the author's signed build or texts were edited. */
+    public static boolean tampered(Context c) {
+        return !certOk(c) || !intact();
+    }
+
+    /** Functional repo link; decodes only on an official, unmodified build. */
+    public static String link(Context c) {
+        try {
+            if (tampered(c)) return null;
+            return "https://" + d(S4, S4_SEED);
+        } catch (Throwable t) {
+            return null;
+        }
+    }
+
+    /** Public opener for functional links (About row). */
+    public static void openUrl(Context c, String url) {
+        open(c, url);
+    }
+
+    /** Update-check API endpoint; decodes only on an official, unmodified build. */
+    public static String updateApi(Context c) {
+        try {
+            if (tampered(c)) return null;
+            return "https://" + d(U1, U1_SEED);
+        } catch (Throwable t) {
+            return null;
+        }
+    }
+
+    /** Release page for a tag; decodes only on an official, unmodified build. */
+    public static String releasePage(Context c, String tag) {
+        try {
+            if (tampered(c)) return null;
+            return "https://" + d(S4, S4_SEED) + "/releases/tag/" + tag;
+        } catch (Throwable t) {
+            return null;
+        }
+    }
+
+    private static volatile boolean pending = false;
+
+    /** Multi-point tripwire: cheap check any long-lived service can call. */
+    public static void enforce(Context c) {
+        try {
+            if (tampered(c)) pending = true;
+        } catch (Throwable ignored) { }
+    }
+
+    /** Consume the tripwire on resume; official installs never see this. */
+    public static void consumePending(Activity a) {
+        try {
+            if (!pending) return;
+            pending = false;
+            if (!tampered(a)) return;
+            LinearLayout box = Ui.col(a);
+            TextView t = Ui.tv(a, texts()[0], 16, Ui.ink(a), Typeface.BOLD);
+            t.setGravity(Gravity.CENTER);
+            box.addView(t);
+            box.addView(Ui.vspace(a, 8));
+            TextView m = Ui.tv(a, d(TC, TC_SEED), 13, Ui.ink2(a));
+            m.setGravity(Gravity.CENTER);
+            box.addView(m);
+            new com.sky.companion.ui.Sheet.Builder(a)
+                    .setTitle(texts()[0])
+                    .setView(box)
+                    .setPositiveButton(d(TB, TB_SEED), (dlg, w) -> dlg.dismiss())
+                    .show();
         } catch (Throwable ignored) { }
     }
 
