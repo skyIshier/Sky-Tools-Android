@@ -201,6 +201,14 @@ public class OverlayService extends Service {
     private int miniGen = 0;
     private Runnable miniTickRunnable;
     private WindowManager.LayoutParams miniCardParams;
+    // main-ball long-press wheel + height result mini window (1.31.17)
+    private View wheelBackdrop = null;
+    private View wheelLayer = null;
+    private View heightMini = null;
+    private WindowManager.LayoutParams heightMiniParams;
+    private boolean qrToMini = false;
+    private boolean ballLongFired = false;
+    private Runnable ballLongPress = null;
     // temporary hide (screen capture)
     private boolean overlaysHidden = false;
     private boolean wasExpandedBeforeHide = false;
@@ -313,6 +321,8 @@ public class OverlayService extends Service {
         try { musicIo.shutdownNow(); } catch (Throwable ignored) { }
         stopTick(); dismissPrompt(); removeCalibration();
         dismissMiniCard();
+        dismissBallWheel();
+        dismissHeightMini();
         hideQuickBalls();
         try { rikka.shizuku.Shizuku.removeRequestPermissionResultListener(shizukuPermListener); } catch (Throwable ignored) {}
         if (refreshReceiver != null) try { unregisterReceiver(refreshReceiver); } catch (Exception ignored) {}
@@ -492,12 +502,22 @@ public class OverlayService extends Service {
                         downX = e.getRawX(); downY = e.getRawY();
                         startX = ballParams.x; startY = ballParams.y;
                         dragging = false; downTime = System.currentTimeMillis();
+                        ballLongFired = false;
+                        handler.removeCallbacks(ballLongPress);
+                        ballLongPress = () -> {
+                            if (dragging || ballView == null || overlaysHidden) return;
+                            ballLongFired = true;
+                            v.performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS);
+                            showBallWheel();
+                        };
+                        handler.postDelayed(ballLongPress, 420);
                         v.animate().scaleX(0.9f).scaleY(0.9f).setDuration(90).start();
                         return true;
                     case MotionEvent.ACTION_MOVE: {
                         float dx = e.getRawX() - downX, dy = e.getRawY() - downY;
                         if (!dragging && !settings.ballPosLocked && (Math.abs(dx) > 7 || Math.abs(dy) > 7)) {
                             dragging = true;
+                            handler.removeCallbacks(ballLongPress);
                             v.animate().scaleX(1.06f).scaleY(1.06f).setDuration(110).start();
                         }
                         if (dragging) {
@@ -508,8 +528,10 @@ public class OverlayService extends Service {
                         return true;
                     }
                     case MotionEvent.ACTION_UP:
+                        handler.removeCallbacks(ballLongPress);
                         v.animate().scaleX(1f).scaleY(1f).setDuration(160)
                                 .setInterpolator(new android.view.animation.OvershootInterpolator(2f)).start();
+                        if (ballLongFired) return true;   // 长按已消费本次触摸
                         v.performHapticFeedback(android.view.HapticFeedbackConstants.VIRTUAL_KEY);
                         if (!dragging && System.currentTimeMillis() - downTime < 380) expand();
                         else if (dragging) {
@@ -3811,10 +3833,12 @@ public class OverlayService extends Service {
         }
         svc.grab(bmp -> handler.post(() -> {
             heightScanning = false;
-            if (bmp == null) heightStatusText = "未能获取屏幕画面，请重试";
+            HeightDecoder.Result rMini = null;
+            String fail = null;
+            if (bmp == null) fail = "未能获取屏幕画面，请重试";
             else {
                 String qr = QrUtil.decode(bmp);
-                if (qr == null) heightStatusText = "未识别到二维码，请确保二维码清晰无遮挡，或使用手动粘贴";
+                if (qr == null) fail = "未识别到二维码，请确保二维码清晰无遮挡，或使用手动粘贴";
                 else {
                     try {
                         HeightDecoder.Result r = HeightDecoder.decode(qr);
@@ -3822,12 +3846,19 @@ public class OverlayService extends Service {
                         Prefs.saveLastHeight(this, r.current + "|" + r.max + "|" + r.min + "|" + r.roleId + "|" + r.scale + "|" + r.height);
                         Prefs.recordHeight(this, r);
                         heightStatusText = "识别成功" + (r.roleId != null ? " · 角色 ID " + r.roleId : "");
-                    } catch (Exception e) { heightStatusText = "解析失败：" + e.getMessage(); }
+                        rMini = r;
+                    } catch (Exception e) { fail = "解析失败：" + e.getMessage(); }
                 }
             }
+            if (fail != null) heightStatusText = fail;
             try { svc.releaseProjection(); } catch (Exception ignored) {}
             stopService(new Intent(this, ScreenCaptureService.class));
             restoreOverlaysAfterCapture();
+            if (qrToMini) {
+                qrToMini = false;
+                if (rMini != null) openHeightMiniCard(rMini);
+                else toast(fail);
+            }
         }));
     }
 
@@ -3838,6 +3869,8 @@ public class OverlayService extends Service {
         wasExpandedBeforeHide = expanded;
         dismissPrompt();
         dismissMiniCard();
+        dismissBallWheel();
+        dismissHeightMini();
         if (ballView != null) { try { wm.removeView(ballView); } catch (Exception ignored) {} }
         hideImeAndDropFocus();
         if (panelView != null) { try { wm.removeView(panelView); } catch (Exception ignored) {} }
@@ -4236,6 +4269,263 @@ public class OverlayService extends Service {
         handler.post(miniTickRunnable);
     }
 
+    // ================================================================ 主球长按快捷轮盘（1.31.17）
+
+    private static final String[][] BALL_QUICK_CANDIDATES = {
+            {"扫码识别", "qrheight"}, {"断网开关", "net"}, {"任务迷你卡", "card:tasks"}, {"日历迷你卡", "card:calendar"},
+            {"播放/暂停", "music:toggle"}, {"每日任务", "daily"},
+            {"打开 · 首页", "tab:home"}, {"打开 · 日历", "tab:calendar"}, {"打开 · 任务", "tab:tasks"},
+            {"打开 · 备忘", "tab:notes"}, {"打开 · 身高", "tab:height"}, {"打开 · 音乐", "tab:music"}, {"打开 · 设置", "tab:settings"}
+    };
+
+    private String ballQuickLabel(String kind) {
+        for (String[] c : BALL_QUICK_CANDIDATES) if (c[1].equals(kind)) return c[0];
+        return kind;
+    }
+
+    private int ballQuickIcon(String kind) {
+        if (kind == null) return R.drawable.ic_spark;
+        if (kind.equals("qrheight")) return R.drawable.ic_height;
+        if (kind.equals("music:toggle")) return R.drawable.ic_music;
+        return quickIcon(kind);
+    }
+
+    private String ballLongSummary() {
+        List<String> ks = Prefs.ballLongActions(this);
+        if (ks.isEmpty()) return "未设置";
+        StringBuilder sb = new StringBuilder();
+        for (String k : ks) { if (sb.length() > 0) sb.append(" / "); sb.append(ballQuickLabel(k)); }
+        String s = sb.toString();
+        return s.length() > 18 ? s.substring(0, 17) + "…" : s;
+    }
+
+    /**
+     * 长按主悬浮球的半圆轮盘：弧朝屏幕空间最大的一侧展开
+     * （球在上半屏朝下、下半屏朝上、贴左边朝右、贴右边朝左），
+     * 弧心可沿垂直轴平移保证整弧落在屏内；点任意空白处关闭。
+     */
+    private void showBallWheel() {
+        dismissBallWheel();
+        if (ballView == null) return;
+        List<String> kinds = Prefs.ballLongActions(this);
+        int n = kinds.size();
+        if (n == 0) return;
+
+        wheelBackdrop = new View(this);
+        wheelBackdrop.setBackgroundColor(0x30000000);
+        WindowManager.LayoutParams blp = baseParams(WindowManager.LayoutParams.MATCH_PARENT,
+                WindowManager.LayoutParams.MATCH_PARENT, false);
+        blp.flags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+                | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
+                | WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS;
+        applyGlass(blp); blp.x = 0; blp.y = 0;
+        wheelBackdrop.setOnTouchListener((v, e) -> { dismissBallWheel(); return true; });
+        try { wm.addView(wheelBackdrop, blp); } catch (Exception e) { wheelBackdrop = null; return; }
+        wheelBackdrop.setAlpha(0f);
+        wheelBackdrop.animate().alpha(1f).setDuration(130).start();
+
+        FrameLayout layer = new FrameLayout(this);
+        wheelLayer = layer;
+        WindowManager.LayoutParams llp = baseParams(WindowManager.LayoutParams.MATCH_PARENT,
+                WindowManager.LayoutParams.MATCH_PARENT, false);
+        llp.flags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+                | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
+                | WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS;
+        applyGlass(llp); llp.x = 0; llp.y = 0;
+
+        int bs = Ui.dp(this, settings.ballSizeDp);
+        float cx = ballParams.x + bs / 2f;
+        float cy = ballParams.y + bs / 2f;
+        // 四向可用空间：弧朝最宽的方向展开，保证全部按钮可见可用
+        float up = cy, down = oh() - cy, left = cx, right = ow() - cx;
+        char dir; float space;
+        if (up >= down && up >= left && up >= right) { dir = 'U'; space = up; }
+        else if (down >= up && down >= left && down >= right) { dir = 'D'; space = down; }
+        else if (left >= up && left >= down && left >= right) { dir = 'L'; space = left; }
+        else { dir = 'R'; space = right; }
+        int btnDp = n <= 4 ? 50 : (n <= 6 ? 46 : 42);
+        int btn = Ui.dp(this, btnDp);
+        int base = n <= 3 ? Ui.dp(this, 84) : (n <= 5 ? Ui.dp(this, 98) : Ui.dp(this, 112));
+        int r = (int) Math.min(base, Math.max(Ui.dp(this, 62), space - btn / 2f - Ui.dp(this, 14)));
+        // 弧心可平移，保证整弧横向/纵向完整落在屏内
+        float ax = cx, ay = cy;
+        if (dir == 'U' || dir == 'D') {
+            ax = Math.max(r + btn / 2f + Ui.dp(this, 6), Math.min(cx, ow() - r - btn / 2f - Ui.dp(this, 6)));
+        } else {
+            ay = Math.max(r + btn / 2f + Ui.dp(this, 6), Math.min(cy, oh() - r - btn / 2f - Ui.dp(this, 6)));
+        }
+
+        for (int i = 0; i < n; i++) {
+            final String kind = kinds.get(i);
+            double a = Math.PI * (i + 0.5) / n;   // 0 → π，弧的左右两端
+            double px, py;
+            if (dir == 'U') { px = ax + r * Math.cos(a); py = cy - (r * Math.sin(a) + btn / 2f); }
+            else if (dir == 'D') { px = ax + r * Math.cos(a); py = cy + (r * Math.sin(a) + btn / 2f); }
+            else if (dir == 'L') { px = cx - (r * Math.sin(a) + btn / 2f); py = ay + r * Math.cos(a); }
+            else { px = cx + (r * Math.sin(a) + btn / 2f); py = ay + r * Math.cos(a); }
+            int bx = (int) Math.round(px - btn / 2f);
+            int by = (int) Math.round(py - btn / 2f);
+            bx = Math.max(Ui.dp(this, 6), Math.min(bx, ow() - btn - Ui.dp(this, 6)));
+            by = Math.max(Ui.dp(this, 6), Math.min(by, oh() - btn - Ui.dp(this, 26)));
+
+            LinearLayout col = Ui.col(this);
+            col.setGravity(Gravity.CENTER_HORIZONTAL);
+            FrameLayout circle = new FrameLayout(this);
+            GradientDrawable cbg = new GradientDrawable();
+            cbg.setShape(GradientDrawable.OVAL);
+            cbg.setColor(Ui.withAlpha(Ui.surface(this), 0.97f));
+            cbg.setStroke(Ui.dp(this, 1), Ui.blue(this));
+            circle.setBackground(cbg);
+            circle.setElevation(Ui.dp(this, 10));
+            int ic = Ui.dp(this, Math.round(btnDp * 0.5f));
+            circle.addView(Icon.view(this, ballQuickIcon(kind), btnDp * 0.5f, Ui.blue(this)),
+                    new FrameLayout.LayoutParams(ic, ic, Gravity.CENTER));
+            col.addView(circle, new LinearLayout.LayoutParams(btn, btn));
+            col.addView(Ui.vspace(this, 2));
+            col.addView(Ui.tv(this, ballQuickLabel(kind), 10, Ui.ink(this), Typeface.BOLD));
+            col.setOnClickListener(v -> {
+                v.performHapticFeedback(android.view.HapticFeedbackConstants.VIRTUAL_KEY);
+                dismissBallWheel();
+                runBallQuickAction(kind);
+            });
+            FrameLayout.LayoutParams flp = new FrameLayout.LayoutParams(
+                    android.view.ViewGroup.LayoutParams.WRAP_CONTENT, android.view.ViewGroup.LayoutParams.WRAP_CONTENT);
+            flp.leftMargin = bx;
+            flp.topMargin = by;
+            layer.addView(col, flp);
+            // 从球心弹出
+            float fromX = cx - (bx + btn / 2f), fromY = cy - (by + btn / 2f);
+            col.setTranslationX(fromX); col.setTranslationY(fromY);
+            col.setAlpha(0f); col.setScaleX(0.4f); col.setScaleY(0.4f);
+            col.animate().translationX(0f).translationY(0f).alpha(1f).scaleX(1f).scaleY(1f)
+                    .setDuration(200).setStartDelay(i * 22)
+                    .setInterpolator(new android.view.animation.DecelerateInterpolator(1.5f)).start();
+        }
+        try { wm.addView(layer, llp); } catch (Exception e) { wheelLayer = null; }
+    }
+
+    private void dismissBallWheel() {
+        if (wheelBackdrop != null) { try { wm.removeView(wheelBackdrop); } catch (Exception ignored) {} wheelBackdrop = null; }
+        if (wheelLayer != null) { try { wm.removeView(wheelLayer); } catch (Exception ignored) {} wheelLayer = null; }
+    }
+
+    private void runBallQuickAction(String kind) {
+        if (kind == null) return;
+        if (kind.equals("qrheight")) { startBallQrScan(); return; }
+        if (kind.equals("music:toggle")) { PlayerService.start(this, PlayerService.ACTION_TOGGLE); toast("播放/暂停"); return; }
+        if (kind.equals("net")) { toggleNetFromOverlay(); return; }
+        if (kind.equals("card:tasks")) { openMiniCard("tasks"); return; }
+        if (kind.equals("card:calendar")) { openMiniCard("calendar"); return; }
+        if (kind.equals("daily")) { runDailyAction(); return; }
+        if (kind.startsWith("tab:")) { openTab(kind.substring(4)); return; }
+    }
+
+    /** 轮盘里的扫码识别：走屏幕捕获流程，结果弹小窗。 */
+    private void startBallQrScan() {
+        if (heightScanning) { toast("识别中，请稍候"); return; }
+        qrToMini = true;
+        heightScanning = true; heightStatusText = "正在打开屏幕捕获授权…"; refreshContent();
+        Intent i = new Intent(this, CaptureActivity.class);
+        i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        startActivity(i);
+        pollCaptureReady(0);
+    }
+
+    /** 扫码识别结果小窗：可拖动（按住标题行）、可关闭。 */
+    private void openHeightMiniCard(HeightDecoder.Result r) {
+        dismissHeightMini();
+        final int w = (int) Math.min(sw() * 0.78f, Ui.dp(this, 300));
+        FrameLayout root = new FrameLayout(this);
+        GradientDrawable bg = new GradientDrawable();
+        bg.setColor(Ui.withAlpha(Ui.surface(this), android.os.Build.VERSION.SDK_INT >= 31 ? 0.92f : 0.96f));
+        bg.setCornerRadius(Ui.dp(this, 18));
+        bg.setStroke(Ui.dp(this, 1), Ui.withAlpha(Ui.blue(this), 0.55f));
+        root.setBackground(bg);
+        root.setElevation(Ui.dp(this, 16));
+
+        LinearLayout col = Ui.col(this);
+        col.setPadding(Ui.dp(this, 14), Ui.dp(this, 12), Ui.dp(this, 14), Ui.dp(this, 12));
+        root.addView(col, new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT));
+
+        LinearLayout head = Ui.row(this);
+        head.addView(Ui.tv(this, "身高识别结果", 12, Ui.blue(this), Typeface.BOLD),
+                new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1));
+        ImageView close = Icon.view(this, R.drawable.ic_close, 16, Ui.ink2(this));
+        close.setOnClickListener(v -> dismissHeightMini());
+        head.addView(close);
+        col.addView(head);
+        View div = new View(this);
+        div.setBackgroundColor(Ui.withAlpha(Ui.divider(this), 0.8f));
+        col.addView(div, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, Ui.dp(this, 1)));
+        col.addView(Ui.vspace(this, 8));
+        col.addView(Ui.tv(this, r.current, 24, Ui.blue(this), Typeface.BOLD));
+        col.addView(Ui.tv(this, "号数 " + r.currentNum + (r.roleId == null ? "" : " · 角色 " + r.roleId), 10, Ui.ink2(this)));
+        col.addView(Ui.vspace(this, 6));
+        col.addView(miniLine("最高", r.max + "（" + r.maxNum + "）"));
+        col.addView(miniLine("最低", r.min + "（" + r.minNum + "）"));
+
+        heightMiniParams = baseParams(w, WindowManager.LayoutParams.WRAP_CONTENT, false);
+        applyGlass(heightMiniParams);
+        heightMiniParams.x = Math.max(Ui.dp(this, 8), ow() - w - Ui.dp(this, 12));
+        heightMiniParams.y = (int) (oh() * 0.3f);
+        head.setOnTouchListener(new View.OnTouchListener() {
+            float dx0, dy0; int sx0, sy0;
+            @Override public boolean onTouch(View v, MotionEvent e) {
+                if (heightMini == null) return false;
+                switch (e.getActionMasked()) {
+                    case MotionEvent.ACTION_DOWN:
+                        dx0 = e.getRawX(); dy0 = e.getRawY();
+                        sx0 = heightMiniParams.x; sy0 = heightMiniParams.y;
+                        return true;
+                    case MotionEvent.ACTION_MOVE: {
+                        float dx = e.getRawX() - dx0, dy = e.getRawY() - dy0;
+                        heightMiniParams.x = Math.max(0, Math.min(sx0 + (int) dx, ow() - w));
+                        heightMiniParams.y = Math.max(0, Math.min(sy0 + (int) dy, oh() - Ui.dp(OverlayService.this, 56)));
+                        try { wm.updateViewLayout(root, heightMiniParams); } catch (Exception ignored) {}
+                        return true;
+                    }
+                    default: return false;
+                }
+            }
+        });
+        heightMini = root;
+        try { wm.addView(root, heightMiniParams); } catch (Exception e) { heightMini = null; return; }
+        root.setScaleX(0.88f); root.setScaleY(0.88f); root.setAlpha(0f);
+        root.animate().scaleX(1f).scaleY(1f).alpha(1f).setDuration(220)
+                .setInterpolator(new android.view.animation.DecelerateInterpolator(1.6f)).start();
+    }
+
+    private void dismissHeightMini() {
+        if (heightMini != null) { try { wm.removeView(heightMini); } catch (Exception ignored) {} heightMini = null; }
+    }
+
+    /** 轮盘动作编辑器（悬浮窗内）。 */
+    private void showBallLongEditor() {
+        LinearLayout box = Ui.col(this);
+        final List<String> sel = new ArrayList<>(Prefs.ballLongActions(this));
+        for (String[] c : BALL_QUICK_CANDIDATES) {
+            final String kind = c[1];
+            TextView tv = Ui.tv(this, (sel.contains(kind) ? "✓ " : "") + c[0], 12,
+                    sel.contains(kind) ? Ui.blue(this) : Ui.ink(this), Typeface.BOLD);
+            tv.setPadding(Ui.dp(this, 10), Ui.dp(this, 9), Ui.dp(this, 10), Ui.dp(this, 9));
+            tv.setBackground(Ui.pressable(this, Ui.round(this, Ui.withAlpha(Ui.surface2(this), settings.opacity), 10), 10));
+            tv.setOnClickListener(v -> {
+                if (sel.contains(kind)) sel.remove(kind); else sel.add(kind);
+                tv.setText((sel.contains(kind) ? "✓ " : "") + c[0]);
+                tv.setTextColor(sel.contains(kind) ? Ui.blue(this) : Ui.ink(this));
+            });
+            box.addView(tv);
+            box.addView(Ui.vspace(this, 4));
+        }
+        showPrompt("长按快捷菜单 · 勾选要显示的动作", box, "保存", "取消", () -> {
+            if (sel.isEmpty()) { toast("至少选择一个动作"); showBallLongEditor(); return; }
+            Prefs.saveBallLongActions(this, sel);
+            refreshContent();
+        });
+    }
+
     private LinearLayout miniLine(String k, String v) {
         LinearLayout row = Ui.row(this);
         row.setPadding(0, Ui.dp(this, 3), 0, Ui.dp(this, 3));
@@ -4394,6 +4684,7 @@ public class OverlayService extends Service {
         ov.addView(settingRow(R.drawable.ic_layers, "浮球位置锁定", settings.ballPosLocked ? "已锁定 · 浮球不能拖动" : "未锁定 · 浮球可拖动", this::toggleBallLock));
         ov.addView(settingRow(R.drawable.ic_clock, "展开后自动收起", settings.autoCollapse ? settings.autoCollapseSec + " 秒" : "关闭", this::showAutoCollapseDialog));
         ov.addView(settingRow(R.drawable.ic_layers, "面板大小（也可拖右下角）", Math.round(settings.panelWidthDp) + "dp × " + Math.round(settings.panelHeightFrac * 100) + "%", this::showPanelSizeDialog));
+        ov.addView(settingRow(R.drawable.ic_spark, "长按主球快捷菜单", ballLongSummary(), this::showBallLongEditor));
         col.addView(ov);
         col.addView(Ui.vspace(this, 8));
 

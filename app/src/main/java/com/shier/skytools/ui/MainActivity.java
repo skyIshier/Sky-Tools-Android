@@ -1246,6 +1246,8 @@ public class MainActivity extends Activity {
         ov.addView(settingRow(R.drawable.ic_layers, "悬浮球样式", ballStyleLabel(settings.ballStyle), this::showBallStyleDialog));
         ov.addView(settingRow(R.drawable.ic_layers, "浮球位置锁定", settings.ballPosLocked ? "已锁定 · 浮球不能拖动" : "未锁定 · 浮球可拖动", this::toggleBallLock));
         ov.addView(settingRow(R.drawable.ic_clock, "展开后自动收起", settings.autoCollapse ? settings.autoCollapseSec + " 秒" : "关闭（推荐）", this::showAutoCollapseDialog));
+        ov.addView(settingRow(R.drawable.ic_spark, "长按主球快捷菜单", "在悬浮窗设置里编辑", () ->
+                Toast.makeText(this, "请在悬浮窗 → 设置里编辑长按快捷菜单", Toast.LENGTH_SHORT).show()));
         ov.addView(settingRow(R.drawable.ic_lyrics, "歌词颜色与动态效果",
                 lyricLookLabel(), this::showLyricLookDialog));
         col.addView(ov);

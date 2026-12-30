@@ -216,6 +216,29 @@ public final class Prefs {
         sp(c).edit().putString("quick_actions_json", arr.toString()).apply();
     }
 
+    // ---------- Main ball long-press wheel (since 1.31.17) ----------
+    /** 长按主悬浮球的快捷轮盘动作列表（kind 串），默认：扫码识别/断网/任务卡/音乐。 */
+    public static List<String> ballLongActions(Context c) {
+        List<String> out = new java.util.ArrayList<>();
+        try {
+            JSONArray arr = new JSONArray(sp(c).getString("ball_long_actions", "[]"));
+            for (int i = 0; i < arr.length(); i++) {
+                String k = arr.optString(i);
+                if (k != null && !k.isEmpty()) out.add(k);
+            }
+        } catch (Exception ignored) { }
+        if (out.isEmpty()) {
+            out.add("qrheight"); out.add("net"); out.add("card:tasks"); out.add("music:toggle");
+        }
+        return out;
+    }
+
+    public static void saveBallLongActions(Context c, List<String> kinds) {
+        JSONArray arr = new JSONArray();
+        for (String k : kinds) if (k != null && !k.isEmpty()) arr.put(k);
+        sp(c).edit().putString("ball_long_actions", arr.toString()).apply();
+    }
+
     // ---------- Settings ----------
     public static class Settings {
         // Position / ball

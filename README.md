@@ -2,7 +2,7 @@
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Min SDK](https://img.shields.io/badge/minSdk-26-green.svg)]()
-[![Version](https://img.shields.io/badge/version-1.31.16-orange.svg)]()
+[![Version](https://img.shields.io/badge/version-1.31.17-orange.svg)]()
 [![Platform](https://img.shields.io/badge/platform-Android%208.0%2B-blue.svg)]()
 
 SkyTools 是一款《光·遇》（Sky: Children of the Light）玩家的 Android 伴侣工具箱：
@@ -14,7 +14,8 @@ SkyTools 是一款《光·遇》（Sky: Children of the Light）玩家的 Androi
 
 - **每日任务一键查看**：通过 [Shizuku](https://shizuku.rikka.app/) 以 UHID 虚拟键盘发送左 Shift 键值，无需点击坐标、无需注入游戏进程；参考 Skytasker 的实现方案
 - **悬浮窗体系**
-  - 主悬浮球：可拖动、6 档大小、样式 / 图标可定制，支持液态玻璃面板与毛玻璃背景
+  - 主悬浮球：可拖动、6 档大小、样式 / 图标可定制，支持液态玻璃面板与毛玻璃背景；
+    **长按弹出半圆快捷轮盘**（扫码识别 / 断网 / 任务卡 / 音乐控制等，可自定义）
   - 独立快捷浮球：与主球互不影响，可单独运行；支持 11 种内置图标 + 相册自定义图标、独立大小与配色、拖动保存位置
   - 快捷操作：每日任务、今日任务 / 日历迷你卡、返回 / 主页 / 最近任务 / 通知栏，以及打开指定面板页
   - 主界面 / 悬浮窗全部使用 iOS 风格底部 Action Sheet 与弹性动效
