@@ -94,6 +94,7 @@ public class MainActivity extends Activity {
 
     @Override protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        com.sky.companion.core.UpdateKit.autoCheck(this);
         settings = Prefs.settings(this);
         buildRoot();
         try { com.sky.companion.core.KeepAwake.apply(this); } catch (Throwable ignored) { }

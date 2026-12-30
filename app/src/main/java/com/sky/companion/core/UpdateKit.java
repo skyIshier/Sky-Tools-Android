@@ -7,6 +7,7 @@ package com.sky.companion.core;
 import android.app.Activity;
 import android.app.PendingIntent;
 import android.content.pm.PackageInstaller;
+import android.content.SharedPreferences;
 import android.graphics.Typeface;
 import android.os.Build;
 import android.view.Gravity;
@@ -39,6 +40,10 @@ import com.sky.companion.ui.Ui;
 public final class UpdateKit {
     private UpdateKit() {}
 
+    private static SharedPreferences prefs(android.content.Context c) {
+        return c.getSharedPreferences("update_kit", android.content.Context.MODE_PRIVATE);
+    }
+
     public static String currentVersion(android.content.Context c) {
         try {
             return c.getPackageManager().getPackageInfo(c.getPackageName(), 0).versionName;
@@ -48,13 +53,32 @@ public final class UpdateKit {
     }
 
     public static void checkManual(final Activity a) {
+        runCheck(a, true);
+    }
+
+    /**
+     * Silent auto check on app entry, rate-limited to once per 6 hours.
+     * Prompts only for a newer version that has not been skipped;
+     * a skipped version stays silent, but a newer release prompts again.
+     */
+    public static void autoCheck(final Activity a) {
+        try {
+            SharedPreferences p = prefs(a);
+            long now = System.currentTimeMillis();
+            if (now - p.getLong("last_auto", 0L) < 6L * 3600L * 1000L) return;
+            p.edit().putLong("last_auto", now).apply();
+            runCheck(a, false);
+        } catch (Throwable ignored) { }
+    }
+
+    private static void runCheck(final Activity a, final boolean manual) {
         try {
             final String api = OpenGuard.updateApi(a);
             if (api == null) {
-                Toast.makeText(a, "当前安装未通过完整性校验，更新不可用", Toast.LENGTH_LONG).show();
+                if (manual) Toast.makeText(a, "当前安装未通过完整性校验，更新不可用", Toast.LENGTH_LONG).show();
                 return;
             }
-            Toast.makeText(a, "正在检查更新…", Toast.LENGTH_SHORT).show();
+            if (manual) Toast.makeText(a, "正在检查更新…", Toast.LENGTH_SHORT).show();
             new Thread(() -> {
                 String tag = null, apkUrl = null, body = null;
                 try {
@@ -84,11 +108,13 @@ public final class UpdateKit {
                 final String fBody = body == null ? "" : body;
                 a.runOnUiThread(() -> {
                     if (fTag.isEmpty()) {
-                        Toast.makeText(a, "检查失败：网络不可用，稍后再试", Toast.LENGTH_LONG).show();
+                        if (manual) Toast.makeText(a, "检查失败：网络不可用，稍后再试", Toast.LENGTH_LONG).show();
                     } else if (fUrl.isEmpty()) {
-                        Toast.makeText(a, "最新发布未附安装包", Toast.LENGTH_SHORT).show();
+                        if (manual) Toast.makeText(a, "最新发布未附安装包", Toast.LENGTH_SHORT).show();
                     } else if (cmp(fTag, currentVersion(a)) <= 0) {
-                        Toast.makeText(a, "已是最新版本 v" + currentVersion(a), Toast.LENGTH_SHORT).show();
+                        if (manual) Toast.makeText(a, "已是最新版本 v" + currentVersion(a), Toast.LENGTH_SHORT).show();
+                    } else if (!manual && fTag.equals(prefs(a).getString("skipped_tag", ""))) {
+                        // skipped version: stay silent on auto check
                     } else {
                         offer(a, fTag, fUrl, fBody);
                     }
@@ -122,7 +148,11 @@ public final class UpdateKit {
                     .setTitle("检测到新版本")
                     .setView(box)
                     .setPositiveButton("应用内更新", (dlg, w) -> { dlg.dismiss(); downloadAndInstall(a, url); })
-                    .setNegativeButton("跳过", (dlg, w) -> dlg.dismiss())
+                    .setNegativeButton("跳过此版本", (dlg, w) -> {
+                        prefs(a).edit().putString("skipped_tag", tag).apply();
+                        Toast.makeText(a, "已跳过 " + tag + "，更新的版本会再提醒", Toast.LENGTH_SHORT).show();
+                        dlg.dismiss();
+                    })
                     .show();
         } catch (Throwable ignored) { }
     }
