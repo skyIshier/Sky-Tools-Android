@@ -209,6 +209,7 @@ public class OverlayService extends Service {
     private boolean qrToMini = false;
     private boolean ballLongFired = false;
     private Runnable ballLongPress = null;
+    private boolean userHiddenUi = false;
     // temporary hide (screen capture)
     private boolean overlaysHidden = false;
     private boolean wasExpandedBeforeHide = false;
@@ -291,6 +292,9 @@ public class OverlayService extends Service {
 
     @Override public int onStartCommand(Intent intent, int flags, int startId) {
         if (intent != null && ACTION_HIDE.equals(intent.getAction())) { stopSelf(); return START_NOT_STICKY; }
+        if (intent != null && "com.shier.skytools.SHOW_UI".equals(intent.getAction())) {
+            handler.post(this::restoreUiFromNotification);
+        }
         if (intent != null && intent.hasExtra("balls_only")) {
             mainBallAllowed = !intent.getBooleanExtra("balls_only", false);
         }
@@ -346,12 +350,20 @@ public class OverlayService extends Service {
             ch.setShowBadge(false);
             nm.createNotificationChannel(ch);
         }
-        Intent open = new Intent(this, MainActivity.class);
-        open.setFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP);
-        PendingIntent pi = PendingIntent.getActivity(this, 0, open, PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
-        boolean mainOn = settings != null && settings.mainBallEnabled && mainBallAllowed;
+        boolean mainOn = settings != null && settings.mainBallEnabled && mainBallAllowed && !userHiddenUi;
+        PendingIntent pi;
+        if (userHiddenUi) {
+            // 隐藏状态：点通知直接恢复悬浮窗
+            Intent show = new Intent(this, OverlayService.class);
+            show.setAction("com.shier.skytools.SHOW_UI");
+            pi = PendingIntent.getService(this, 1, show, PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
+        } else {
+            Intent open = new Intent(this, MainActivity.class);
+            open.setFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+            pi = PendingIntent.getActivity(this, 0, open, PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
+        }
         Notification.Builder b = Build.VERSION.SDK_INT >= 26 ? new Notification.Builder(this, CHANNEL_ID) : new Notification.Builder(this);
-        b.setContentTitle("SkyTools").setContentText(mainOn ? "悬浮窗运行中" : "快捷浮球独立运行中").setSmallIcon(R.drawable.ic_stat)
+        b.setContentTitle("SkyTools").setContentText(userHiddenUi ? "悬浮窗已隐藏 · 点击恢复" : (mainOn ? "悬浮窗运行中" : "快捷浮球独立运行中")).setSmallIcon(R.drawable.ic_stat)
                 .setContentIntent(pi).setOngoing(true);
         return b.build();
     }
@@ -360,8 +372,8 @@ public class OverlayService extends Service {
 
     private void refreshNotificationText() {
         try {
-            boolean mainOn = settings != null && settings.mainBallEnabled && mainBallAllowed && !expanded;
-            String text = mainOn ? "悬浮窗运行中" : "快捷浮球独立运行中";
+            boolean mainOn = settings != null && settings.mainBallEnabled && mainBallAllowed && !expanded && !userHiddenUi;
+            String text = userHiddenUi ? "悬浮窗已隐藏 · 点击恢复" : (mainOn ? "悬浮窗运行中" : "快捷浮球独立运行中");
             if (text.equals(lastNotificationText)) return; // unchanged → do not re-post the notification
             lastNotificationText = text;
             NotificationManager nm = (NotificationManager) getSystemService(NOTIFICATION_SERVICE);
@@ -466,7 +478,7 @@ public class OverlayService extends Service {
     // ================================================================ BALL
     private void showBall() {
         settings = Prefs.settings(this);
-        boolean want = settings.mainBallEnabled && mainBallAllowed && !expanded;
+        boolean want = settings.mainBallEnabled && mainBallAllowed && !expanded && !userHiddenUi;
         if (!want) {
             if (ballView != null) {
                 View b = ballView; ballView = null; ballCurSize = -1;
@@ -3891,6 +3903,7 @@ public class OverlayService extends Service {
 
     /** Restore windows after screen capture finished. */
     private void restoreOverlaysAfterCapture() {
+        if (userHiddenUi) { overlaysHidden = false; heightScanning = false; return; }
         if (!overlaysHidden) {
             if (expanded) refreshContent();
             return;
@@ -3924,6 +3937,7 @@ public class OverlayService extends Service {
     }
 
     private void syncQuickBalls() {
+        if (userHiddenUi) { hideQuickBalls(false); return; }
         String sig = quickBallsSignature();
         if (sig.equals(lastQuickSig) && !quickBallViews.isEmpty()) return; // nothing changed — never flash
         String oldSig = lastQuickSig;
@@ -4273,7 +4287,7 @@ public class OverlayService extends Service {
 
     private static final String[][] BALL_QUICK_CANDIDATES = {
             {"扫码识别", "qrheight"}, {"断网开关", "net"}, {"任务迷你卡", "card:tasks"}, {"日历迷你卡", "card:calendar"},
-            {"播放/暂停", "music:toggle"}, {"每日任务", "daily"},
+            {"播放/暂停", "music:toggle"}, {"每日任务", "daily"}, {"隐藏悬浮窗", "hideui"},
             {"打开 · 首页", "tab:home"}, {"打开 · 日历", "tab:calendar"}, {"打开 · 任务", "tab:tasks"},
             {"打开 · 备忘", "tab:notes"}, {"打开 · 身高", "tab:height"}, {"打开 · 音乐", "tab:music"}, {"打开 · 设置", "tab:settings"}
     };
@@ -4287,6 +4301,7 @@ public class OverlayService extends Service {
         if (kind == null) return R.drawable.ic_spark;
         if (kind.equals("qrheight")) return R.drawable.ic_height;
         if (kind.equals("music:toggle")) return R.drawable.ic_music;
+        if (kind.equals("hideui")) return R.drawable.ic_close;
         return quickIcon(kind);
     }
 
@@ -4324,7 +4339,7 @@ public class OverlayService extends Service {
         wheelBackdrop.setAlpha(0f);
         wheelBackdrop.animate().alpha(1f).setDuration(130).start();
 
-        FrameLayout layer = new FrameLayout(this);
+        final FrameLayout layer = new FrameLayout(this);
         wheelLayer = layer;
         WindowManager.LayoutParams llp = baseParams(WindowManager.LayoutParams.MATCH_PARENT,
                 WindowManager.LayoutParams.MATCH_PARENT, false);
@@ -4332,6 +4347,8 @@ public class OverlayService extends Service {
                 | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
                 | WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS;
         applyGlass(llp); llp.x = 0; llp.y = 0;
+        // 点空白处（非按钮）关闭轮盘
+        layer.setOnTouchListener((v, e) -> { dismissBallWheel(); return true; });
 
         int bs = Ui.dp(this, settings.ballSizeDp);
         float cx = ballParams.x + bs / 2f;
@@ -4343,28 +4360,53 @@ public class OverlayService extends Service {
         else if (down >= up && down >= left && down >= right) { dir = 'D'; space = down; }
         else if (left >= up && left >= down && left >= right) { dir = 'L'; space = left; }
         else { dir = 'R'; space = right; }
-        int btnDp = n <= 4 ? 50 : (n <= 6 ? 46 : 42);
+        int btnDp = n <= 4 ? 48 : (n <= 6 ? 44 : 40);
         int btn = Ui.dp(this, btnDp);
-        int base = n <= 3 ? Ui.dp(this, 84) : (n <= 5 ? Ui.dp(this, 98) : Ui.dp(this, 112));
-        int r = (int) Math.min(base, Math.max(Ui.dp(this, 62), space - btn / 2f - Ui.dp(this, 14)));
-        // 弧心可平移，保证整弧横向/纵向完整落在屏内
+        // 包围感：按钮中心落在以主球为圆心的弧线上，半径 = 球半径 + 按钮半径 + 间隙
+        float tight = bs / 2f + btn / 2f + Ui.dp(this, 12);
+        float chord = (btn + Ui.dp(this, 8)) / 2f / (float) Math.sin(Math.PI / (2.0 * n));
+        float r = Math.max(tight, chord);
+        if (r > space - btn / 2f - Ui.dp(this, 8))
+            r = Math.max(Ui.dp(this, 56), space - btn / 2f - Ui.dp(this, 8));
+        // 贴边时弧心沿垂直轴平移，保证整弧落在屏内
         float ax = cx, ay = cy;
         if (dir == 'U' || dir == 'D') {
-            ax = Math.max(r + btn / 2f + Ui.dp(this, 6), Math.min(cx, ow() - r - btn / 2f - Ui.dp(this, 6)));
+            ax = Math.max(r + Ui.dp(this, 6), Math.min(cx, ow() - r - Ui.dp(this, 6)));
         } else {
-            ay = Math.max(r + btn / 2f + Ui.dp(this, 6), Math.min(cy, oh() - r - btn / 2f - Ui.dp(this, 6)));
+            ay = Math.max(r + Ui.dp(this, 6), Math.min(cy, oh() - r - Ui.dp(this, 6)));
         }
+
+        // 轮圈弧线：连接全部按钮，包围主球
+        final float rcx = (dir == 'U' || dir == 'D') ? ax : cx;
+        final float rcy = (dir == 'U' || dir == 'D') ? cy : ay;
+        final float rr = r;
+        final char fdir = dir;
+        View rim = new View(this) {
+            @Override protected void onDraw(android.graphics.Canvas c) {
+                android.graphics.Paint p = new android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG);
+                p.setStyle(android.graphics.Paint.Style.STROKE);
+                p.setStrokeWidth(Ui.dp(OverlayService.this, 2.5f));
+                p.setColor(Ui.withAlpha(Ui.blue(OverlayService.this), 0.38f));
+                android.graphics.RectF oval = new android.graphics.RectF(rcx - rr, rcy - rr, rcx + rr, rcy + rr);
+                float start = fdir == 'U' ? 180 : (fdir == 'D' ? 0 : (fdir == 'L' ? 90 : 270));
+                c.drawArc(oval, start, 180, false, p);
+            }
+        };
+        layer.addView(rim, new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
+        rim.setAlpha(0f);
+        rim.animate().alpha(1f).setDuration(200).start();
 
         for (int i = 0; i < n; i++) {
             final String kind = kinds.get(i);
             double a = Math.PI * (i + 0.5) / n;   // 0 → π，弧的左右两端
-            double px, py;
-            if (dir == 'U') { px = ax + r * Math.cos(a); py = cy - (r * Math.sin(a) + btn / 2f); }
-            else if (dir == 'D') { px = ax + r * Math.cos(a); py = cy + (r * Math.sin(a) + btn / 2f); }
-            else if (dir == 'L') { px = cx - (r * Math.sin(a) + btn / 2f); py = ay + r * Math.cos(a); }
-            else { px = cx + (r * Math.sin(a) + btn / 2f); py = ay + r * Math.cos(a); }
-            int bx = (int) Math.round(px - btn / 2f);
-            int by = (int) Math.round(py - btn / 2f);
+            float px, py;
+            if (dir == 'U') { px = (float) (ax + r * Math.cos(a)); py = (float) (cy - r * Math.sin(a)); }
+            else if (dir == 'D') { px = (float) (ax + r * Math.cos(a)); py = (float) (cy + r * Math.sin(a)); }
+            else if (dir == 'L') { px = (float) (cx - r * Math.sin(a)); py = (float) (ay + r * Math.cos(a)); }
+            else { px = (float) (cx + r * Math.sin(a)); py = (float) (ay + r * Math.cos(a)); }
+            int bx = Math.round(px - btn / 2f);
+            int by = Math.round(py - btn / 2f);
             bx = Math.max(Ui.dp(this, 6), Math.min(bx, ow() - btn - Ui.dp(this, 6)));
             by = Math.max(Ui.dp(this, 6), Math.min(by, oh() - btn - Ui.dp(this, 26)));
 
@@ -4412,7 +4454,14 @@ public class OverlayService extends Service {
     private void runBallQuickAction(String kind) {
         if (kind == null) return;
         if (kind.equals("qrheight")) { startBallQrScan(); return; }
-        if (kind.equals("music:toggle")) { PlayerService.start(this, PlayerService.ACTION_TOGGLE); toast("播放/暂停"); return; }
+        if (kind.equals("music:toggle")) {
+            boolean idle = com.shier.skytools.music.Bus.getQueue().isEmpty()
+                    || com.shier.skytools.music.Bus.getState() == com.shier.skytools.music.Bus.State.STOPPED;
+            if (idle) { toast("请先点播至少一首歌"); return; }
+            PlayerService.start(this, PlayerService.ACTION_TOGGLE);
+            return;
+        }
+        if (kind.equals("hideui")) { hideUiFromBall(); return; }
         if (kind.equals("net")) { toggleNetFromOverlay(); return; }
         if (kind.equals("card:tasks")) { openMiniCard("tasks"); return; }
         if (kind.equals("card:calendar")) { openMiniCard("calendar"); return; }
@@ -4499,6 +4548,38 @@ public class OverlayService extends Service {
 
     private void dismissHeightMini() {
         if (heightMini != null) { try { wm.removeView(heightMini); } catch (Exception ignored) {} heightMini = null; }
+    }
+
+    /** 轮盘「隐藏悬浮窗」：全部前台 UI 藏起来，保留服务，通知栏点击恢复。 */
+    private void hideUiFromBall() {
+        if (userHiddenUi) return;
+        userHiddenUi = true;
+        dismissBallWheel(); dismissHeightMini(); dismissPrompt(); dismissMiniCard();
+        removeCalibration();
+        if (ballView != null) { try { wm.removeView(ballView); } catch (Exception ignored) {} }
+        if (panelView != null) { try { wm.removeView(panelView); } catch (Exception ignored) {} }
+        ballView = null; panelView = null; expanded = false; panelFocusable = false;
+        ballCurSize = -1; ballSig = "";
+        if (autoCollapseRunnable != null) { handler.removeCallbacks(autoCollapseRunnable); autoCollapseRunnable = null; }
+        hideQuickBalls(false);
+        stopTick();
+        hideImeAndDropFocus();
+        if (musicWinRoot != null) { try { wm.removeView(musicWinRoot); } catch (Exception ignored) {} }
+        if (lyricUnlockChip != null) { try { wm.removeView(lyricUnlockChip); } catch (Exception ignored) {} }
+        refreshNotificationText();
+        Toast.makeText(this, "悬浮窗已全部隐藏 · 点通知栏可恢复", Toast.LENGTH_LONG).show();
+    }
+
+    /** 通知栏点击恢复被隐藏的悬浮窗 UI。 */
+    private void restoreUiFromNotification() {
+        if (!userHiddenUi) return;
+        userHiddenUi = false;
+        syncQuickBalls();
+        if (musicWinRoot != null && musicWinParams != null) { try { wm.addView(musicWinRoot, musicWinParams); } catch (Exception ignored) {} }
+        if (lyricUnlockChip != null && lyricUnlockChipParams != null) { try { wm.addView(lyricUnlockChip, lyricUnlockChipParams); } catch (Exception ignored) {} }
+        showBall();
+        refreshNotificationText();
+        Toast.makeText(this, "悬浮窗已恢复", Toast.LENGTH_SHORT).show();
     }
 
     /** 轮盘动作编辑器（悬浮窗内）。 */
