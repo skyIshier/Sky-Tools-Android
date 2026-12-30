@@ -198,32 +198,22 @@ public final class UpdateKit {
                 box.addView(Ui.vspace(a, 8));
             }
             final String page = OpenGuard.releasePage(a, tag);
-            if (page != null) {
-                // Outlined pill button so it clearly reads as tappable.
-                TextView web = Ui.tv(a, "浏览器打开下载页", 12, Ui.blue(a), Typeface.BOLD);
-                web.setGravity(Gravity.CENTER);
-                web.setBackground(Ui.roundStroke(a, Ui.withAlpha(Ui.blue(a), 0x1F), Ui.dp(a, 1), Ui.dp(a, 20)));
-                web.setPadding(Ui.dp(a, 16), Ui.dp(a, 9), Ui.dp(a, 16), Ui.dp(a, 9));
-                LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
-                        LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-                lp.gravity = Gravity.CENTER_HORIZONTAL;
-                web.setLayoutParams(lp);
-                web.setOnClickListener(v -> OpenGuard.openUrl(a, page));
-                box.addView(web);
-            }
-            new com.sky.companion.ui.Sheet.Builder(a)
+            com.sky.companion.ui.Sheet.Builder b = new com.sky.companion.ui.Sheet.Builder(a)
                     .setTitle("检测到新版本")
-                    .setView(box)
-                    .setPositiveButton("下载并安装", (dlg, w) -> {
+                    .setView(box);
+            if (page != null) {
+                b.setNeutralButton("浏览器打开", (dlg, w) -> OpenGuard.openUrl(a, page));
+            }
+            b.setPositiveButton("下载并安装", (dlg, w) -> {
                         dlg.dismiss();
                         downloadAndInstall(a, tag, url);
-                    })
-                    .setNegativeButton("跳过此版本", (dlg, w) -> {
+                    });
+            b.setNegativeButton("跳过此版本", (dlg, w) -> {
                         prefs(a).edit().putString("skipped_tag", tag).apply();
                         Toast.makeText(a, "已跳过 " + tag + "，更新的版本会再提醒", Toast.LENGTH_SHORT).show();
                         dlg.dismiss();
-                    })
-                    .show();
+                    });
+            b.show();
         } catch (Throwable ignored) { }
     }
 

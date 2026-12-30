@@ -63,8 +63,8 @@ public final class Sheet {
         private int singleChecked = -1;
         private DialogInterface.OnClickListener itemsListener;
         private DialogInterface.OnClickListener singleListener;
-        private String positiveText, negativeText;
-        private DialogInterface.OnClickListener positiveListener, negativeListener;
+        private String positiveText, negativeText, neutralText;
+        private DialogInterface.OnClickListener positiveListener, negativeListener, neutralListener;
 
         public Builder(Activity a) { this.activity = a; }
 
@@ -86,6 +86,10 @@ public final class Sheet {
 
         public Builder setNegativeButton(String text, DialogInterface.OnClickListener l) {
             this.negativeText = text; this.negativeListener = l; return this;
+        }
+
+        public Builder setNeutralButton(String text, DialogInterface.OnClickListener l) {
+            this.neutralText = text; this.neutralListener = l; return this;
         }
 
         public Dialog show() {
@@ -259,36 +263,47 @@ public final class Sheet {
         private View buttonRow(final Activity a, final SheetDialog dialog) {
             LinearLayout row = Ui.row(a);
             row.setMinimumHeight(Ui.dp(a, 50));
+            int added = 0;
+            if (neutralText != null) {
+                addSheetButton(a, dialog, row, neutralText, neutralListener, DialogInterface.BUTTON_NEUTRAL);
+                added++;
+            }
             if (negativeText != null) {
-                TextView neg = Ui.tv(a, negativeText, 16, Ui.ink2(a), android.graphics.Typeface.BOLD);
-                neg.setGravity(Gravity.CENTER);
-                neg.setPadding(Ui.dp(a, 12), Ui.dp(a, 14), Ui.dp(a, 12), Ui.dp(a, 14));
-                neg.setBackground(Ui.pressable(a, Ui.round(a, Color.TRANSPARENT, 14), 14));
-                neg.setOnClickListener(v -> {
-                    v.performHapticFeedback(android.view.HapticFeedbackConstants.VIRTUAL_KEY);
-                    dialog.dismiss();
-                    if (negativeListener != null) negativeListener.onClick(dialog, DialogInterface.BUTTON_NEGATIVE);
-                });
-                row.addView(neg, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1));
-                if (positiveText != null) {
-                    View vline = new View(a);
-                    vline.setBackgroundColor(Ui.divider(a));
-                    row.addView(vline, new LinearLayout.LayoutParams(Math.max(1, Ui.dp(a, 1)), Ui.dp(a, 44)));
-                }
+                if (added > 0) row.addView(dividerV(a));
+                addSheetButton(a, dialog, row, negativeText, negativeListener, DialogInterface.BUTTON_NEGATIVE);
+                added++;
             }
             if (positiveText != null) {
-                TextView pos = Ui.tv(a, positiveText, 16, Ui.blue(a), android.graphics.Typeface.BOLD);
-                pos.setGravity(Gravity.CENTER);
-                pos.setPadding(Ui.dp(a, 12), Ui.dp(a, 14), Ui.dp(a, 12), Ui.dp(a, 14));
-                pos.setBackground(Ui.pressable(a, Ui.round(a, Color.TRANSPARENT, 14), 14));
-                pos.setOnClickListener(v -> {
-                    v.performHapticFeedback(android.view.HapticFeedbackConstants.VIRTUAL_KEY);
-                    dialog.dismiss();
-                    if (positiveListener != null) positiveListener.onClick(dialog, DialogInterface.BUTTON_POSITIVE);
-                });
-                row.addView(pos, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1));
+                if (added > 0) row.addView(dividerV(a));
+                addSheetButton(a, dialog, row, positiveText, positiveListener, DialogInterface.BUTTON_POSITIVE);
             }
             return row;
+        }
+
+        /** One bottom-sheet action button; identical style for all slots. */
+        private void addSheetButton(final Activity a, final SheetDialog dialog,
+                                    LinearLayout row, String text,
+                                    DialogInterface.OnClickListener l, int which) {
+            TextView b = Ui.tv(a, text, 16,
+                    which == DialogInterface.BUTTON_POSITIVE ? Ui.blue(a) : Ui.ink2(a),
+                    android.graphics.Typeface.BOLD);
+            b.setGravity(Gravity.CENTER);
+            b.setPadding(Ui.dp(a, 12), Ui.dp(a, 14), Ui.dp(a, 12), Ui.dp(a, 14));
+            b.setBackground(Ui.pressable(a, Ui.round(a, Color.TRANSPARENT, 14), 14));
+            b.setOnClickListener(v -> {
+                v.performHapticFeedback(android.view.HapticFeedbackConstants.VIRTUAL_KEY);
+                dialog.dismiss();
+                if (l != null) l.onClick(dialog, which);
+            });
+            row.addView(b, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1));
+        }
+
+        private View dividerV(Activity a) {
+            View vline = new View(a);
+            vline.setBackgroundColor(Ui.divider(a));
+            vline.setLayoutParams(new LinearLayout.LayoutParams(
+                    Math.max(1, Ui.dp(a, 1)), Ui.dp(a, 44)));
+            return vline;
         }
 
         private View hairline(Activity a) {
