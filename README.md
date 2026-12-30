@@ -2,7 +2,7 @@
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Min SDK](https://img.shields.io/badge/minSdk-26-green.svg)]()
-[![Version](https://img.shields.io/badge/version-1.31.15-orange.svg)]()
+[![Version](https://img.shields.io/badge/version-1.31.16-orange.svg)]()
 [![Platform](https://img.shields.io/badge/platform-Android%208.0%2B-blue.svg)]()
 
 SkyTools 是一款《光·遇》（Sky: Children of the Light）玩家的 Android 伴侣工具箱：
@@ -20,7 +20,7 @@ SkyTools 是一款《光·遇》（Sky: Children of the Light）玩家的 Androi
   - 主界面 / 悬浮窗全部使用 iOS 风格底部 Action Sheet 与弹性动效
 - **活动日历**：活动日、复刻、特殊事件（碎石 / 红石雨等），遇境 / 云巢天气与
   下次变化倒计时、碎石降落实时倒计时，日期详情
-- **身高测算**：屏幕识别二维码或手动粘贴二维码内容，自动解析身高号数与角色 ID；结果支持一键复制或生成分享截图
+- **身高测算**：屏幕识别二维码或手动粘贴二维码内容，自动解析身高号数与角色 ID；结果支持一键复制或生成分享截图；测量历史自动记录（最近 50 条，可清空）
 - **二维码识别**：识别时自动隐藏全部悬浮窗，识别完成后恢复
 - **备忘录与任务**：本地轻量记录，自动保存
 - **音乐播放（v1.26.0 起）**：融合网易云 / QQ 音乐 / 酷狗三音源
@@ -35,6 +35,8 @@ SkyTools 是一款《光·遇》（Sky: Children of the Light）玩家的 Androi
   - VIP 歌曲统一标记；悬浮窗音乐页五视图（播放/歌词/发现/搜索/队列）
 - **断网丢包快捷开关**：本地 VPN 黑洞让全部流量丢包（不等同关数据开关），
   主界面 / 悬浮窗 / 快捷浮球都能一键开或关，状态三处互通，SkyTools 自身不受影响
+- **数据备份 / 恢复（v1.31.16 起）**：设置 → 关于 → 备份数据，全部本地数据
+  （备忘、任务、快捷按钮、设置、音乐登录、播放队列）一键导出 JSON；换机 / 重装可从文件恢复
 - **防熄屏 / 浮球位置锁定**：需要时保持屏幕常亮；锁定后浮球不可拖动（防误碰）
 - **悬浮窗位置记忆**：横竖屏各记一套，按真实屏幕百分比存取 + 心跳自愈——
   旋转 / 重启 / 被杀后精确还原

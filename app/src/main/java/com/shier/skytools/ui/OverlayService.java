@@ -3754,6 +3754,9 @@ public class OverlayService extends Service {
                 if (HeightShare.copy(this, hr)) toast("已复制测量结果");
                 else toast("复制失败");
             }), new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1));
+            acts.addView(Ui.hspace(this, 6));
+            acts.addView(Ui.iconBtn(this, R.drawable.ic_clock, "历史", false, v -> showHeightHistory()),
+                    new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1));
             rc.addView(acts);
             col.addView(rc); col.addView(Ui.vspace(this, 8));
         }
@@ -3817,6 +3820,7 @@ public class OverlayService extends Service {
                         HeightDecoder.Result r = HeightDecoder.decode(qr);
                         heightResult = r;
                         Prefs.saveLastHeight(this, r.current + "|" + r.max + "|" + r.min + "|" + r.roleId + "|" + r.scale + "|" + r.height);
+                        Prefs.recordHeight(this, r);
                         heightStatusText = "识别成功" + (r.roleId != null ? " · 角色 ID " + r.roleId : "");
                     } catch (Exception e) { heightStatusText = "解析失败：" + e.getMessage(); }
                 }
@@ -4269,6 +4273,7 @@ public class OverlayService extends Service {
                 HeightDecoder.Result r = HeightDecoder.decode(et.getText().toString());
                 heightResult = r;
                 Prefs.saveLastHeight(this, r.current + "|" + r.max + "|" + r.min + "|" + r.roleId + "|" + r.scale + "|" + r.height);
+                Prefs.recordHeight(this, r);
                 heightStatusText = "识别成功" + (r.roleId != null ? " · 角色 ID " + r.roleId : "");
             } catch (Exception e) { heightStatusText = "解析失败：" + e.getMessage(); }
             refreshContent();
@@ -4932,6 +4937,45 @@ public class OverlayService extends Service {
     }
 
     // ================================================================ PROMPT
+    /** 身高历史记录弹窗（悬浮窗版）：按时间倒序，可清空。 */
+    private void showHeightHistory() {
+        LinearLayout box = Ui.col(this);
+        try {
+            org.json.JSONArray arr = new org.json.JSONArray(Prefs.heightRecords(this));
+            if (arr.length() == 0) {
+                box.addView(Ui.tv(this, "暂无记录，每次测量成功后自动保存（上限 50 条）。", 10, Ui.ink2(this)));
+            } else {
+                final int n = arr.length();
+                java.text.SimpleDateFormat df = new java.text.SimpleDateFormat("yyyy-MM-dd HH:mm", java.util.Locale.CHINA);
+                for (int i = n - 1; i >= 0; i--) {
+                    org.json.JSONObject o = arr.optJSONObject(i);
+                    if (o == null) continue;
+                    String rid = o.optString("rid", "");
+                    LinearLayout row = Ui.row(this);
+                    row.setPadding(Ui.dp(this, 8), Ui.dp(this, 5), Ui.dp(this, 8), Ui.dp(this, 5));
+                    row.setBackground(Ui.round(this, Ui.withAlpha(Ui.surface2(this), settings.opacity), 8));
+                    row.addView(Ui.tv(this, df.format(new java.util.Date(o.optLong("t"))) + (rid.isEmpty() ? "" : " · " + rid), 10, Ui.ink(this)),
+                            new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1));
+                    row.addView(Ui.tv(this, o.optString("cur") + "（" + o.optString("num") + "）", 10, Ui.blue(this), Typeface.BOLD));
+                    box.addView(row);
+                    box.addView(Ui.vspace(this, 3));
+                }
+                box.addView(Ui.vspace(this, 4));
+                box.addView(Ui.iconBtn(this, R.drawable.ic_trash, "清空历史（" + n + " 条）", false, v -> {
+                    LinearLayout msg = Ui.col(this);
+                    msg.addView(Ui.tv(this, "删除全部 " + n + " 条身高记录？此操作不可撤销。", 11, Ui.ink(this)));
+                    showPrompt("清空历史", msg, "清空", "取消", () -> {
+                        Prefs.clearHeightRecords(OverlayService.this);
+                        refreshContent();
+                    });
+                }));
+            }
+        } catch (Exception e) {
+            box.addView(Ui.tv(this, "暂无记录。", 10, Ui.ink2(this)));
+        }
+        showPrompt("身高历史", box, "关闭", null, null);
+    }
+
     private void showPrompt(String title, View content, String positive, String negative, Runnable onPositive) {
         dismissPrompt();
         openPromptState();

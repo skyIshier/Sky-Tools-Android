@@ -351,6 +351,102 @@ public final class Prefs {
     public static void saveLastHeight(Context c, String json) { sp(c).edit().putString("last_height", json).apply(); }
     public static String lastHeight(Context c) { return sp(c).getString("last_height", ""); }
 
+    // ---------- Height history (since 1.31.16) ----------
+    /** 每次识别成功追加一条记录，最新在前，上限 50 条。 */
+    public static void recordHeight(Context c, HeightDecoder.Result r) {
+        try {
+            org.json.JSONArray arr = new org.json.JSONArray(sp(c).getString("height_records", "[]"));
+            org.json.JSONObject o = new org.json.JSONObject();
+            o.put("t", System.currentTimeMillis());
+            o.put("cur", r.current);
+            o.put("num", String.valueOf(r.currentNum));
+            if (r.roleId != null) o.put("rid", r.roleId);
+            arr.put(o);
+            while (arr.length() > 50) arr.remove(0);
+            sp(c).edit().putString("height_records", arr.toString()).apply();
+        } catch (Exception ignored) { }
+    }
+    public static String heightRecords(Context c) { return sp(c).getString("height_records", "[]"); }
+    public static void clearHeightRecords(Context c) { sp(c).edit().remove("height_records").apply(); }
+
+    // ---------- Backup / Restore (since 1.31.16) ----------
+    /** 参与备份的数据文件：主设置 / 音乐登录 / 播放队列；update_kit 与守卫文件是装机态，不备份。 */
+    private static final String[] BACKUP_FILES = {"sky_companion", "msky", "music_queue"};
+
+    /** 全量导出为 JSON 文本；每个键带显式类型标记，回写时可精确还原类型。 */
+    public static String exportBackup(Context c) {
+        try {
+            org.json.JSONObject root = new org.json.JSONObject();
+            root.put("app", "SkyTools");
+            root.put("fmt", 1);
+            root.put("time", System.currentTimeMillis());
+            org.json.JSONObject files = new org.json.JSONObject();
+        for (String fn : BACKUP_FILES) {
+                org.json.JSONObject kv = new org.json.JSONObject();
+                java.util.Map<String, ?> all = c.getApplicationContext()
+                        .getSharedPreferences(fn, Context.MODE_PRIVATE).getAll();
+                for (java.util.Map.Entry<String, ?> e : all.entrySet()) {
+                    Object v = e.getValue();
+                    org.json.JSONObject cell = new org.json.JSONObject();
+                    if (v instanceof Boolean) { cell.put("t", "b"); cell.put("v", (Boolean) v); }
+                    else if (v instanceof Integer) { cell.put("t", "i"); cell.put("v", (Integer) v); }
+                    else if (v instanceof Long) { cell.put("t", "l"); cell.put("v", (Long) v); }
+                    else if (v instanceof Float) { cell.put("t", "f"); cell.put("v", (double) (float) v); }
+                    else if (v instanceof String) { cell.put("t", "s"); cell.put("v", (String) v); }
+                    else if (v instanceof java.util.Set) {
+                        cell.put("t", "set");
+                        org.json.JSONArray a = new org.json.JSONArray();
+                        for (Object s : (java.util.Set<?>) v) a.put(String.valueOf(s));
+                        cell.put("v", a);
+                    } else continue;
+                    kv.put(e.getKey(), cell);
+                }
+                files.put(fn, kv);
+            }
+            root.put("files", files);
+            return root.toString();
+        } catch (Exception e) { return null; }
+    }
+
+    /** 从备份 JSON 恢复：先清空目标文件再整文件写入，返回是否成功。 */
+    public static boolean importBackup(Context c, String json) {
+        try {
+            org.json.JSONObject root = new org.json.JSONObject(json);
+            if (!"SkyTools".equals(root.optString("app"))) return false;
+            org.json.JSONObject files = root.optJSONObject("files");
+            if (files == null) return false;
+            for (java.util.Iterator<String> it = files.keys(); it.hasNext(); ) {
+                String fn = it.next();
+                org.json.JSONObject kv = files.optJSONObject(fn);
+                if (kv == null) continue;
+                android.content.SharedPreferences spf = c.getApplicationContext()
+                        .getSharedPreferences(fn, Context.MODE_PRIVATE);
+                spf.edit().clear().apply();
+                android.content.SharedPreferences.Editor ed = spf.edit();
+                for (java.util.Iterator<String> k = kv.keys(); k.hasNext(); ) {
+                    String key = k.next();
+                    org.json.JSONObject cell = kv.optJSONObject(key);
+                    if (cell == null) continue;
+                    String t = cell.optString("t");
+                    if ("b".equals(t)) ed.putBoolean(key, cell.optBoolean("v"));
+                    else if ("i".equals(t)) ed.putInt(key, cell.optInt("v"));
+                    else if ("l".equals(t)) ed.putLong(key, cell.optLong("v"));
+                    else if ("f".equals(t)) ed.putFloat(key, (float) cell.optDouble("v"));
+                    else if ("s".equals(t)) ed.putString(key, cell.optString("v"));
+                    else if ("set".equals(t)) {
+                        org.json.JSONArray a = cell.optJSONArray("v");
+                        java.util.HashSet<String> set = new java.util.HashSet<>();
+                        for (int i = 0; i < a.length(); i++) set.add(a.optString(i));
+                        ed.putStringSet(key, set);
+                    }
+                }
+                ed.apply();
+            }
+            invalidate();
+            return true;
+        } catch (Exception e) { return false; }
+    }
+
     public static void clearAll(Context c) {
         sp(c).edit().clear().apply();
         invalidate();

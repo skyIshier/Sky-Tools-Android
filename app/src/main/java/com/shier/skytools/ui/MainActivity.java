@@ -50,6 +50,8 @@ import com.shier.skytools.R;
 public class MainActivity extends Activity {
     private static final int REQ_PROJECTION = 101;
     private static final int REQ_VPN = 102;
+    private static final int REQ_BACKUP = 103;
+    private static final int REQ_RESTORE = 104;
     private String currentTab = "home";
     private LinearLayout content;
     private final java.util.List<LinearLayout> navItems = new java.util.ArrayList<>();
@@ -63,6 +65,7 @@ public class MainActivity extends Activity {
     private boolean heightScanning = false;
     private String heightStatus = "识别屏幕二维码，或手动粘贴二维码内容。";
     private HeightDecoder.Result heightResult;
+    private String pendingBackup = null;
     private MusicTab musicTab;
     private LinearLayout rootView;
     private BroadcastReceiver refreshReceiver;
@@ -1027,8 +1030,48 @@ public class MainActivity extends Activity {
             else Toast.makeText(this, "复制失败", Toast.LENGTH_SHORT).show();
         });
         actions.addView(copyBtn, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1));
+        actions.addView(Ui.hspace(this, 8));
+        LinearLayout histBtn = Ui.iconBtn(this, R.drawable.ic_clock, "历史记录", false, v -> showHeightHistory());
+        actions.addView(histBtn, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1));
         rc.addView(actions);
         return rc;
+    }
+
+    /** 身高历史记录弹窗：按时间倒序列出最近 50 条，可清空。 */
+    private void showHeightHistory() {
+        LinearLayout box = Ui.col(this);
+        try {
+            org.json.JSONArray arr = new org.json.JSONArray(Prefs.heightRecords(this));
+            if (arr.length() == 0) {
+                box.addView(Ui.tv(this, "暂无记录，每次测量成功后自动保存（上限 50 条）。", 12, Ui.ink2(this)));
+            } else {
+                final int n = arr.length();
+                java.text.SimpleDateFormat df = new java.text.SimpleDateFormat("yyyy-MM-dd HH:mm", java.util.Locale.CHINA);
+                for (int i = n - 1; i >= 0; i--) {
+                    org.json.JSONObject o = arr.optJSONObject(i);
+                    if (o == null) continue;
+                    String rid = o.optString("rid", "");
+                    LinearLayout row = Ui.row(this);
+                    row.setPadding(Ui.dp(this, 10), Ui.dp(this, 7), Ui.dp(this, 10), Ui.dp(this, 7));
+                    row.setBackground(Ui.round(this, Ui.withAlpha(Ui.surface2(this), settings.opacity), 10));
+                    row.addView(Ui.tv(this, df.format(new java.util.Date(o.optLong("t"))) + (rid.isEmpty() ? "" : " · " + rid), 12, Ui.ink(this)),
+                            new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1));
+                    row.addView(Ui.tv(this, o.optString("cur") + "（" + o.optString("num") + "）", 12, Ui.blue(this), Typeface.BOLD));
+                    box.addView(row);
+                    box.addView(Ui.vspace(this, 4));
+                }
+                box.addView(Ui.vspace(this, 6));
+                box.addView(Ui.iconBtn(this, R.drawable.ic_trash, "清空历史（" + n + " 条）", false, v -> new Sheet.Builder(MainActivity.this)
+                        .setTitle("清空历史")
+                        .setMessage("删除全部 " + n + " 条身高记录？此操作不可撤销。")
+                        .setPositiveButton("清空", (d2, w2) -> { Prefs.clearHeightRecords(MainActivity.this); selectTab("height"); })
+                        .setNegativeButton("取消", null).show()));
+            }
+        } catch (Exception e) {
+            box.addView(Ui.tv(this, "暂无记录。", 12, Ui.ink2(this)));
+        }
+        new Sheet.Builder(this).setTitle("身高历史").setView(box)
+                .setPositiveButton("关闭", (d, w) -> d.dismiss()).show();
     }
 
     @Override protected void onActivityResult(int requestCode, int resultCode, Intent data) {
@@ -1059,6 +1102,46 @@ public class MainActivity extends Activity {
                 try { sendBroadcast(new Intent("com.shier.skytools.SHOW_OVERLAY")); } catch (Exception ignored) {}
                 selectTab("height");
             }
+            return;
+        }
+        if (requestCode == REQ_BACKUP) {
+            if (resultCode == RESULT_OK && data != null && data.getData() != null && pendingBackup != null) {
+                try (java.io.OutputStream os = getContentResolver().openOutputStream(data.getData())) {
+                    os.write(pendingBackup.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+                    Toast.makeText(this, "备份已保存", Toast.LENGTH_SHORT).show();
+                } catch (Exception e) {
+                    Toast.makeText(this, "备份写入失败：" + e.getMessage(), Toast.LENGTH_SHORT).show();
+                }
+            } else {
+                Toast.makeText(this, "已取消备份", Toast.LENGTH_SHORT).show();
+            }
+            pendingBackup = null;
+            selectTab(currentTab);
+            return;
+        }
+        if (requestCode == REQ_RESTORE) {
+            if (resultCode == RESULT_OK && data != null && data.getData() != null) {
+                try (java.io.InputStream is = getContentResolver().openInputStream(data.getData())) {
+                    java.io.ByteArrayOutputStream bos = new java.io.ByteArrayOutputStream();
+                    byte[] buf = new byte[8192];
+                    int len;
+                    while ((len = is.read(buf)) > 0) bos.write(buf, 0, len);
+                    String json = new String(bos.toByteArray(), java.nio.charset.StandardCharsets.UTF_8);
+                    if (Prefs.importBackup(this, json)) {
+                        settings = Prefs.settings(this);
+                        Toast.makeText(this, "恢复成功，界面已刷新", Toast.LENGTH_SHORT).show();
+                        try { sendBroadcast(new Intent("com.shier.skytools.OVERLAY_REFRESH")); } catch (Exception ignored) {}
+                        buildRoot();
+                    } else {
+                        Toast.makeText(this, "备份文件无效或已损坏", Toast.LENGTH_SHORT).show();
+                    }
+                } catch (Exception e) {
+                    Toast.makeText(this, "读取备份失败：" + e.getMessage(), Toast.LENGTH_SHORT).show();
+                }
+            } else {
+                Toast.makeText(this, "已取消恢复", Toast.LENGTH_SHORT).show();
+            }
+            selectTab(currentTab);
         }
     }
 
@@ -1101,6 +1184,7 @@ public class MainActivity extends Activity {
             HeightDecoder.Result r = HeightDecoder.decode(raw);
             heightResult = r;
             Prefs.saveLastHeight(this, r.current + "|" + r.max + "|" + r.min + "|" + r.roleId + "|" + r.scale + "|" + r.height);
+            Prefs.recordHeight(this, r);
             heightStatus = "识别成功" + (r.roleId != null ? " · 角色 ID " + r.roleId : "");
         } catch (Exception e) { heightStatus = "解析失败：" + e.getMessage(); }
     }
@@ -1243,9 +1327,49 @@ public class MainActivity extends Activity {
         about.addView(settingRow(R.drawable.ic_bell, "检测新版",
                 "当前 v" + com.shier.skytools.core.UpdateKit.currentVersion(this),
                 () -> com.shier.skytools.core.UpdateKit.checkManual(this)));
+        about.addView(settingRow(R.drawable.ic_copy, "备份数据",
+                "备忘 / 任务 / 快捷按钮 / 设置 / 音乐登录 → JSON 文件", this::startBackup));
+        about.addView(settingRow(R.drawable.ic_refresh, "恢复数据",
+                "从备份文件恢复（覆盖现有数据）", this::startRestore));
         about.addView(settingRow(R.drawable.ic_trash, "清除全部本地数据", "备忘录、任务、快捷按钮与设置", this::confirmClearData));
         col.addView(about);
         return col;
+    }
+
+    /** 备份：全量导出 → 系统文件选择器选位置保存。 */
+    private void startBackup() {
+        String json = Prefs.exportBackup(this);
+        if (json == null) { Toast.makeText(this, "备份失败：无法读取数据", Toast.LENGTH_SHORT).show(); return; }
+        pendingBackup = json;
+        try {
+            Intent i = new Intent(Intent.ACTION_CREATE_DOCUMENT);
+            i.addCategory(Intent.CATEGORY_OPENABLE);
+            i.setType("application/json");
+            i.putExtra(Intent.EXTRA_TITLE, "SkyTools-backup-" + new java.text.SimpleDateFormat(
+                    "yyyyMMdd-HHmm", java.util.Locale.US).format(new java.util.Date()) + ".json");
+            startActivityForResult(i, REQ_BACKUP);
+        } catch (Exception e) {
+            pendingBackup = null;
+            Toast.makeText(this, "无法打开文件选择器", Toast.LENGTH_SHORT).show();
+        }
+    }
+
+    /** 恢复：先确认覆盖风险，再选备份文件。 */
+    private void startRestore() {
+        new Sheet.Builder(this)
+                .setTitle("恢复数据")
+                .setMessage("将从备份文件恢复，当前的全部备忘、任务、快捷按钮、设置、音乐登录与播放队列会被覆盖。确定继续？")
+                .setPositiveButton("选择文件", (d, w) -> {
+                    try {
+                        Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+                        i.addCategory(Intent.CATEGORY_OPENABLE);
+                        i.setType("application/json");
+                        startActivityForResult(i, REQ_RESTORE);
+                    } catch (Exception e) {
+                        Toast.makeText(this, "无法打开文件选择器", Toast.LENGTH_SHORT).show();
+                    }
+                })
+                .setNegativeButton("取消", null).show();
     }
 
     private String lyricLookLabel() {
