@@ -4437,6 +4437,7 @@ public class OverlayService extends Service {
                 startActivity(i);
             }
         }));
+        perm.addView(settingRow(R.drawable.ic_sunset, "防熄屏", settings.keepAwake ? "已开启 · 屏幕保持常亮" : "已关闭 · 点击开启", this::toggleKeepAwake));
         col.addView(perm);
         col.addView(Ui.vspace(this, 8));
 
@@ -4447,10 +4448,6 @@ public class OverlayService extends Service {
         app.addView(settingRow(R.drawable.ic_spark, "强调色", colorName(settings.accentColor), this::showAccentDialog));
         app.addView(settingRow(R.drawable.ic_layers, "背景不透明度", Math.round(settings.opacity * 100) + "%", this::showOpacityDialog));
         app.addView(settingRow(R.drawable.ic_info, "背景图片", settings.bgImage == null || settings.bgImage.isEmpty() ? "未设置" : "已设置", this::showBackgroundDialog));
-        app.addView(settingRow(R.drawable.ic_menu, "悬浮球图标", ballIconLabel(settings.ballIcon), this::showBallIconDialog));
-        app.addView(settingRow(R.drawable.ic_layers, "悬浮球样式", ballStyleLabel(settings.ballStyle), this::showBallStyleDialog));
-        app.addView(settingRow(R.drawable.ic_sunset, "防熄屏", settings.keepAwake ? "已开启 · 屏幕保持常亮" : "已关闭 · 点击开启", this::toggleKeepAwake));
-        app.addView(settingRow(R.drawable.ic_layers, "浮球位置锁定", settings.ballPosLocked ? "已锁定 · 浮球不能拖动" : "未锁定 · 浮球可拖动", this::toggleBallLock));
         col.addView(app);
         col.addView(Ui.vspace(this, 8));
 
@@ -4535,15 +4532,23 @@ public class OverlayService extends Service {
         ov.addView(Ui.tv(this, "悬浮窗设置", 13, Ui.ink(this), Typeface.BOLD));
         ov.addView(Ui.vspace(this, 4));
         ov.addView(settingRow(R.drawable.ic_spark, "主悬浮球大小", Math.round(settings.ballSizeDp) + " dp", this::showSizeDialog));
+        ov.addView(settingRow(R.drawable.ic_menu, "悬浮球图标", ballIconLabel(settings.ballIcon), this::showBallIconDialog));
+        ov.addView(settingRow(R.drawable.ic_layers, "悬浮球样式", ballStyleLabel(settings.ballStyle), this::showBallStyleDialog));
+        ov.addView(settingRow(R.drawable.ic_layers, "浮球位置锁定", settings.ballPosLocked ? "已锁定 · 浮球不能拖动" : "未锁定 · 浮球可拖动", this::toggleBallLock));
         ov.addView(settingRow(R.drawable.ic_clock, "展开后自动收起", settings.autoCollapse ? settings.autoCollapseSec + " 秒" : "关闭", this::showAutoCollapseDialog));
         ov.addView(settingRow(R.drawable.ic_layers, "面板大小（也可拖右下角）", Math.round(settings.panelWidthDp) + "dp × " + Math.round(settings.panelHeightFrac * 100) + "%", this::showPanelSizeDialog));
-        ov.addView(settingRow(R.drawable.ic_trash, "清除全部本地数据", "备忘录、任务、快捷按钮与设置", this::confirmClearData));
         col.addView(ov);
         col.addView(Ui.vspace(this, 8));
 
         LinearLayout about = Ui.card(this, 12);
-        about.addView(Ui.tv(this, "SkyTools v1.15.0", 12, Ui.ink(this), Typeface.BOLD));
+        String verName = "1.31.0";
+        try { verName = getPackageManager().getPackageInfo(getPackageName(), 0).versionName; } catch (Exception ignored) {}
+        about.addView(Ui.tv(this, "关于", 13, Ui.ink(this), Typeface.BOLD));
+        about.addView(Ui.vspace(this, 4));
+        about.addView(Ui.tv(this, "SkyTools v" + verName, 12, Ui.ink(this), Typeface.BOLD));
         about.addView(Ui.tv(this, "纯本地运行 · 无 Root · 每日任务需 Shizuku · Android 8.0+", 10, Ui.ink2(this)));
+        about.addView(Ui.vspace(this, 4));
+        about.addView(settingRow(R.drawable.ic_trash, "清除全部本地数据", "备忘录、任务、快捷按钮与设置", this::confirmClearData));
         col.addView(about);
         return col;
     }

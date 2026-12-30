@@ -1285,15 +1285,14 @@ public class MainActivity extends Activity {
         LinearLayout perm = Ui.card(this, 16);
         perm.addView(Ui.tv(this, "权限与后台", 15, Ui.ink(this), Typeface.BOLD));
         perm.addView(Ui.vspace(this, 6));
+        perm.addView(settingRow(R.drawable.ic_layers, "悬浮窗开关", overlayToggleSub(), this::toggleOverlay));
         perm.addView(settingRow(R.drawable.ic_layers, "悬浮窗权限", "需要「显示在其他应用上层」", this::openOverlayPermission));
         perm.addView(settingRow(R.drawable.ic_tasks, "无障碍服务", isAccessibilityEnabled() ? "已开启 · 供快捷浮球返回/主页等全局按键" : "未开启 · 点击前往开启（快捷浮球全局按键）", () -> {
             try { startActivity(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)); } catch (Exception ignored) {}
         }));
-        perm.addView(settingRow(R.drawable.ic_layers, "悬浮窗开关", overlayToggleSub(), this::toggleOverlay));
+        perm.addView(settingRow(R.drawable.ic_bell, "通知权限", Build.VERSION.SDK_INT >= 33 ? "Android 13+ 需要，用于前台服务" : "当前系统无需申请", this::requestNotificationPermissionIfNeeded));
         perm.addView(settingRow(R.drawable.ic_refresh, "忽略电池优化", "防止后台被清理", this::requestIgnoreBattery));
         perm.addView(settingRow(R.drawable.ic_sunset, "防熄屏", settings.keepAwake ? "已开启 · 屏幕保持常亮" : "已关闭 · 点击开启", this::toggleKeepAwake));
-        perm.addView(settingRow(R.drawable.ic_layers, "浮球位置锁定", settings.ballPosLocked ? "已锁定 · 浮球不能拖动" : "未锁定 · 浮球可拖动", this::toggleBallLock));
-        perm.addView(settingRow(R.drawable.ic_bell, "通知权限", Build.VERSION.SDK_INT >= 33 ? "Android 13+ 需要，用于前台服务" : "当前系统无需申请", this::requestNotificationPermissionIfNeeded));
         col.addView(perm);
         col.addView(Ui.vspace(this, 12));
 
@@ -1304,9 +1303,20 @@ public class MainActivity extends Activity {
         app.addView(settingRow(R.drawable.ic_spark, "强调色", colorName(settings.accentColor), this::showAccentDialog));
         app.addView(settingRow(R.drawable.ic_layers, "背景不透明度", Math.round(settings.opacity * 100) + "%", this::showOpacityDialog));
         app.addView(settingRow(R.drawable.ic_info, "背景图片", settings.bgImage == null || settings.bgImage.isEmpty() ? "未设置" : "已设置", this::showBackgroundDialog));
-        app.addView(settingRow(R.drawable.ic_menu, "悬浮球图标", ballIconLabel(settings.ballIcon), this::showBallIconDialog));
-        app.addView(settingRow(R.drawable.ic_layers, "悬浮球样式", ballStyleLabel(settings.ballStyle), this::showBallStyleDialog));
         col.addView(app);
+        col.addView(Ui.vspace(this, 12));
+
+        LinearLayout ov = Ui.card(this, 16);
+        ov.addView(Ui.tv(this, "悬浮窗设置", 15, Ui.ink(this), Typeface.BOLD));
+        ov.addView(Ui.vspace(this, 6));
+        ov.addView(settingRow(R.drawable.ic_spark, "主悬浮球大小", Math.round(settings.ballSizeDp) + " dp", this::showSizeDialog));
+        ov.addView(settingRow(R.drawable.ic_menu, "悬浮球图标", ballIconLabel(settings.ballIcon), this::showBallIconDialog));
+        ov.addView(settingRow(R.drawable.ic_layers, "悬浮球样式", ballStyleLabel(settings.ballStyle), this::showBallStyleDialog));
+        ov.addView(settingRow(R.drawable.ic_layers, "浮球位置锁定", settings.ballPosLocked ? "已锁定 · 浮球不能拖动" : "未锁定 · 浮球可拖动", this::toggleBallLock));
+        ov.addView(settingRow(R.drawable.ic_clock, "展开后自动收起", settings.autoCollapse ? settings.autoCollapseSec + " 秒" : "关闭（推荐）", this::showAutoCollapseDialog));
+        ov.addView(settingRow(R.drawable.ic_lyrics, "歌词颜色与动态效果",
+                lyricLookLabel(), this::showLyricLookDialog));
+        col.addView(ov);
         col.addView(Ui.vspace(this, 12));
 
         LinearLayout qa = Ui.card(this, 16);
@@ -1379,28 +1389,21 @@ public class MainActivity extends Activity {
         col.addView(daily);
         col.addView(Ui.vspace(this, 12));
 
-        LinearLayout ov = Ui.card(this, 16);
-        ov.addView(Ui.tv(this, "悬浮窗设置", 15, Ui.ink(this), Typeface.BOLD));
-        ov.addView(Ui.vspace(this, 6));
-        ov.addView(settingRow(R.drawable.ic_spark, "主悬浮球大小", Math.round(settings.ballSizeDp) + " dp", this::showSizeDialog));
-        ov.addView(settingRow(R.drawable.ic_clock, "展开后自动收起", settings.autoCollapse ? settings.autoCollapseSec + " 秒" : "关闭（推荐）", this::showAutoCollapseDialog));
-        ov.addView(settingRow(R.drawable.ic_lyrics, "歌词颜色与动态效果",
-                lyricLookLabel(), this::showLyricLookDialog));
-        String guardLink = com.sky.companion.core.OpenGuard.link(this);
-        if (guardLink != null) ov.addView(settingRow(R.drawable.ic_info, "项目主页",
-                "开源仓库 · 问题反馈", () -> com.sky.companion.core.OpenGuard.openUrl(this, guardLink)));
-        ov.addView(settingRow(R.drawable.ic_bell, "检测新版",
-                "当前 v" + com.sky.companion.core.UpdateKit.currentVersion(this),
-                () -> com.sky.companion.core.UpdateKit.checkManual(this)));
-        ov.addView(settingRow(R.drawable.ic_trash, "清除全部本地数据", "备忘录、任务、快捷按钮与设置", this::confirmClearData));
-        col.addView(ov);
-        col.addView(Ui.vspace(this, 12));
-
         LinearLayout about = Ui.card(this, 16);
         String verName = "1.26.0";
         try { verName = getPackageManager().getPackageInfo(getPackageName(), 0).versionName; } catch (Exception ignored) {}
+        about.addView(Ui.tv(this, "关于", 15, Ui.ink(this), Typeface.BOLD));
+        about.addView(Ui.vspace(this, 6));
         about.addView(Ui.tv(this, "SkyTools v" + verName, 14, Ui.ink(this), Typeface.BOLD));
         about.addView(Ui.tv(this, "纯本地运行，无 Root；每日任务需 Shizuku；Android 8.0+。", 12, Ui.ink2(this)));
+        about.addView(Ui.vspace(this, 6));
+        String guardLink = com.sky.companion.core.OpenGuard.link(this);
+        if (guardLink != null) about.addView(settingRow(R.drawable.ic_info, "项目主页",
+                "开源仓库 · 问题反馈", () -> com.sky.companion.core.OpenGuard.openUrl(this, guardLink)));
+        about.addView(settingRow(R.drawable.ic_bell, "检测新版",
+                "当前 v" + com.sky.companion.core.UpdateKit.currentVersion(this),
+                () -> com.sky.companion.core.UpdateKit.checkManual(this)));
+        about.addView(settingRow(R.drawable.ic_trash, "清除全部本地数据", "备忘录、任务、快捷按钮与设置", this::confirmClearData));
         col.addView(about);
         return col;
     }
