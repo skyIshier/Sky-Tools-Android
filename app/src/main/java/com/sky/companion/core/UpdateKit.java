@@ -36,15 +36,26 @@ import com.sky.companion.ui.Ui;
 /**
  * Manual in-app update check (settings row).
  * Fetches the latest GitHub release, compares versions, and offers:
- * in-app download with a progress bar (signature-verified via OpenGuard
- * before install, then PackageInstaller with an unknown-sources
- * permission check), or open the release page in a browser, or skip.
- * Downloaded APKs are cached per tag so a retry installs directly.
+ * in-app download with a progress bar (direct GitHub first, then mirror
+ * proxies, resuming partial downloads; every finished file must pass the
+ * OpenGuard signature check before anything is installed), then the
+ * standard system installer page (ACTION_INSTALL_PACKAGE over a
+ * content:// URI served by ApkProvider, which also prompts the
+ * unknown-sources permission by itself), falling back to a raw
+ * PackageInstaller session commit. Other options: open the release page
+ * in a browser, or skip this version.
  * The update API and release-page URLs are decoded by OpenGuard, so the
  * whole flow only works on an official, unmodified build.
  */
 public final class UpdateKit {
     private UpdateKit() {}
+
+    /** Mirror prefixes tried in order after a direct download failure.
+     *  Only proxies verified alive are listed; the signature check gates
+     *  installation, so untrusted mirror content can never install. */
+    private static final String[] MIRRORS = {
+            "https://gh-proxy.com/"
+    };
 
     private static volatile boolean busy = false;
 
@@ -89,28 +100,42 @@ public final class UpdateKit {
             if (manual) Toast.makeText(a, "正在检查更新…", Toast.LENGTH_SHORT).show();
             new Thread(() -> {
                 String tag = null, apkUrl = null, body = null;
-                try {
-                    HttpURLConnection c = (HttpURLConnection) new URL(api).openConnection();
-                    c.setConnectTimeout(10000);
-                    c.setReadTimeout(15000);
-                    c.setRequestProperty("User-Agent", "SkyTools-App");
-                    c.setRequestProperty("Accept", "application/vnd.github+json");
-                    if (c.getResponseCode() == 200) {
-                        JSONObject o = new JSONObject(readAll(c.getInputStream()));
-                        tag = o.optString("tag_name", "");
-                        JSONArray assets = o.optJSONArray("assets");
-                        if (assets != null) {
-                            for (int i = 0; i < assets.length(); i++) {
-                                if (assets.getJSONObject(i).optString("name", "").endsWith(".apk")) {
-                                    apkUrl = assets.getJSONObject(i).optString("browser_download_url", "");
-                                    break;
+                // one retry: the check itself rides a flaky network too
+                for (int attempt = 0; attempt < 2 && tag == null; attempt++) {
+                    if (attempt > 0) {
+                        try {
+                            Thread.sleep(2000);
+                        } catch (InterruptedException ie) {
+                            Thread.currentThread().interrupt();
+                            return;
+                        }
+                    }
+                    HttpURLConnection c = null;
+                    try {
+                        c = (HttpURLConnection) new URL(api).openConnection();
+                        c.setConnectTimeout(10000);
+                        c.setReadTimeout(15000);
+                        c.setRequestProperty("User-Agent", "SkyTools-App");
+                        c.setRequestProperty("Accept", "application/vnd.github+json");
+                        if (c.getResponseCode() == 200) {
+                            JSONObject o = new JSONObject(readAll(c.getInputStream()));
+                            tag = o.optString("tag_name", "");
+                            JSONArray assets = o.optJSONArray("assets");
+                            if (assets != null) {
+                                for (int i = 0; i < assets.length(); i++) {
+                                    if (assets.getJSONObject(i).optString("name", "").endsWith(".apk")) {
+                                        apkUrl = assets.getJSONObject(i).optString("browser_download_url", "");
+                                        break;
+                                    }
                                 }
                             }
+                            body = o.optString("body", "");
                         }
-                        body = o.optString("body", "");
+                    } catch (Throwable ignored) {
+                    } finally {
+                        if (c != null) c.disconnect();
                     }
-                    c.disconnect();
-                } catch (Throwable ignored) { }
+                }
                 final String fTag = tag == null ? "" : tag.trim();
                 final String fUrl = apkUrl == null ? "" : apkUrl;
                 final String fBody = body == null ? "" : body;
@@ -203,55 +228,108 @@ public final class UpdateKit {
                 return;
             }
             new File(a.getExternalFilesDir("update"), "update.apk").delete(); // legacy cache
-            out.delete();
+            final File part = new File(out.getParentFile(), out.getName() + ".part");
             new Thread(() -> {
                 try {
-                    HttpURLConnection c = (HttpURLConnection) new URL(url).openConnection();
-                    c.setConnectTimeout(15000);
-                    c.setReadTimeout(60000);
-                    c.setRequestProperty("User-Agent", "SkyTools-App");
-                    c.setInstanceFollowRedirects(true);
-                    InputStream in = c.getInputStream();
-                    long total = c.getContentLength();
-                    FileOutputStream fo = new FileOutputStream(out);
-                    byte[] buf = new byte[16384];
-                    long done = 0;
-                    int n, lastPct = -1;
-                    while ((n = in.read(buf)) > 0) {
-                        fo.write(buf, 0, n);
-                        done += n;
-                        if (total > 0) {
-                            int p = (int) (done * 100 / total);
-                            if (p != lastPct && p % 5 == 0) {
-                                lastPct = p;
-                                final int fp = p;
-                                final String ft = fmtSize(done) + " / " + fmtSize(total);
+                    final int perRound = MIRRORS.length + 1;
+                    final int srcs = perRound * 2; // two rounds: retry each source once
+                    boolean ok = false;
+                    for (int src = 0; src < srcs && !ok; src++) {
+                        final int s = src % perRound;
+                        final boolean direct = s == 0;
+                        final String srcUrl = direct ? url : MIRRORS[s - 1] + url;
+                        try {
+                            long off = part.exists() ? part.length() : 0;
+                            if (off > 0) {
+                                final long resumed = off;
+                                a.runOnUiThread(() -> pct.setText("断点续传，已有 " + fmtSize(resumed) + "…"));
+                            }
+                            HttpURLConnection c = (HttpURLConnection) new URL(srcUrl).openConnection();
+                            c.setConnectTimeout(12000);
+                            c.setReadTimeout(direct ? 30000 : 45000);
+                            c.setRequestProperty("User-Agent", "SkyTools-App");
+                            c.setInstanceFollowRedirects(true);
+                            if (off > 0) c.setRequestProperty("Range", "bytes=" + off + "-");
+                            int code = c.getResponseCode();
+                            InputStream in;
+                            long total;
+                            if (code == 206 && off > 0) {
+                                in = c.getInputStream();
+                                String cr = c.getHeaderField("Content-Range");
+                                total = cr != null && cr.contains("/")
+                                        ? Long.parseLong(cr.substring(cr.lastIndexOf('/') + 1)) : -1;
+                            } else if (code == 200) {
+                                off = 0;
+                                in = c.getInputStream();
+                                total = c.getContentLength();
+                            } else {
+                                c.disconnect();
+                                throw new IllegalStateException("HTTP " + code);
+                            }
+                            final long start = off;
+                            FileOutputStream fo = new FileOutputStream(part, off > 0);
+                            byte[] buf = new byte[16384];
+                            long copied = 0;
+                            int n, lastPct = -1;
+                            while ((n = in.read(buf)) > 0) {
+                                fo.write(buf, 0, n);
+                                copied += n;
+                                if (total > 0) {
+                                    int p = (int) ((start + copied) * 100 / total);
+                                    if (p != lastPct && p % 5 == 0) {
+                                        lastPct = p;
+                                        final int fp = p;
+                                        final String ft = fmtSize(start + copied) + " / " + fmtSize(total);
+                                        a.runOnUiThread(() -> {
+                                            pb.setProgress(fp);
+                                            pct.setText("下载中 " + fp + "%（" + ft + "）");
+                                        });
+                                    }
+                                } else if (copied % 524288L < 16384L) {
+                                    final String ft = fmtSize(start + copied);
+                                    a.runOnUiThread(() -> pct.setText("已下载 " + ft + "…"));
+                                }
+                            }
+                            fo.close();
+                            in.close();
+                            c.disconnect();
+                            if (part.length() == 0) throw new IllegalStateException("empty file");
+                            if (!OpenGuard.archiveSignatureOk(a, part.getAbsolutePath()))
+                                throw new SecurityException("signature");
+                            ok = true;
+                        } catch (Throwable t) {
+                            if (t instanceof SecurityException) {
+                                // tampered or corrupt content: never try other mirrors
+                                part.delete();
                                 a.runOnUiThread(() -> {
-                                    pb.setProgress(fp);
-                                    pct.setText("下载中 " + fp + "%（" + ft + "）");
+                                    pct.setText(" ");
+                                    Toast.makeText(a, "更新包签名校验失败，已取消安装", Toast.LENGTH_LONG).show();
                                 });
+                                return;
+                            }
+                            // network issue: keep the partial file for resume, try next source
+                            if (src + 1 < srcs) {
+                                final int next = src + 2;
+                                a.runOnUiThread(() -> pct.setText(
+                                        "网络不稳，换源重试 " + next + "/" + srcs + "…"));
                             }
                         }
                     }
-                    fo.close();
-                    in.close();
-                    c.disconnect();
-                    if (out.length() == 0) throw new IllegalStateException("empty file");
-                    if (!OpenGuard.archiveSignatureOk(a, out.getAbsolutePath())) {
-                        out.delete();
+                    if (!ok) {
                         a.runOnUiThread(() -> {
                             pct.setText(" ");
-                            Toast.makeText(a, "更新包签名校验失败，已取消安装", Toast.LENGTH_LONG).show();
+                            Toast.makeText(a, "下载失败：网络不可用，已下载的部分会续传，请稍后重试",
+                                    Toast.LENGTH_LONG).show();
                         });
                         return;
                     }
+                    part.renameTo(out);
                     a.runOnUiThread(() -> {
                         pb.setProgress(100);
                         pct.setText("校验通过，正在启动安装…");
                     });
                     install(a, out);
                 } catch (Throwable t) {
-                    out.delete();
                     a.runOnUiThread(() -> {
                         pct.setText(" ");
                         Toast.makeText(a, "下载失败：" + t.getClass().getSimpleName() + "，请重试",
@@ -268,8 +346,20 @@ public final class UpdateKit {
     }
 
     private static void install(final Activity a, final File apk) {
+        // Primary path: the standard system installer page. It handles the
+        // unknown-sources permission prompt itself, unlike a raw session
+        // commit which some ROMs silently drop.
         try {
-            // Without this grant many ROMs silently drop the commit below.
+            Uri uri = Uri.parse("content://" + a.getPackageName() + ".apk/" + apk.getName());
+            Intent i = new Intent(Intent.ACTION_INSTALL_PACKAGE);
+            i.setData(uri);
+            i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_ACTIVITY_NEW_TASK);
+            a.startActivity(i);
+            a.runOnUiThread(() -> Toast.makeText(a, "已在系统安装页打开，请确认安装", Toast.LENGTH_SHORT).show());
+            return;
+        } catch (Throwable ignored) { }
+        try {
+            // Fallback: raw PackageInstaller session commit.
             if (Build.VERSION.SDK_INT >= 26
                     && !a.getPackageManager().canRequestPackageInstalls()) {
                 a.runOnUiThread(() -> {

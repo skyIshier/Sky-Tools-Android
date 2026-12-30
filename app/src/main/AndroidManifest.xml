@@ -64,6 +64,12 @@
             android:grantUriPermissions="true" />
 
         <provider
+            android:name="com.sky.companion.core.ApkProvider"
+            android:authorities="${applicationId}.apk"
+            android:exported="false"
+            android:grantUriPermissions="true" />
+
+        <provider
             android:name="rikka.shizuku.ShizukuProvider"
             android:authorities="${applicationId}.shizuku"
             android:multiprocess="false"
