@@ -2,7 +2,7 @@
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Min SDK](https://img.shields.io/badge/minSdk-26-green.svg)]()
-[![Version](https://img.shields.io/badge/version-1.31.13-orange.svg)]()
+[![Version](https://img.shields.io/badge/version-1.31.14-orange.svg)]()
 [![Platform](https://img.shields.io/badge/platform-Android%208.0%2B-blue.svg)]()
 
 SkyTools 是一款《光·遇》（Sky: Children of the Light）玩家的 Android 伴侣工具箱：
@@ -72,7 +72,7 @@ SkyTools 是一款《光·遇》（Sky: Children of the Light）玩家的 Androi
 ## 源码结构
 
 ```
-app/src/main/java/com/sky/companion/
+app/src/main/java/com/shier/skytools/
 ├── core/     纯逻辑
 │   ├── Prefs.java          设置、快捷操作、备忘、任务持久化
 │   ├── SkyData.java        日历 / 活动 / 地图 / 时间数据
@@ -99,7 +99,7 @@ app/src/main/java/com/sky/companion/
 ```
 
 ```
-app/src/main/kotlin/com/sky/companion/music/
+app/src/main/kotlin/com/shier/skytools/music/
 ├── Bus.kt / QueueStore.kt      播放状态总线 / 队列持久化
 ├── player/PlayerService.kt     播放服务（预取 / 换源兜底 / MediaSession）
 ├── music/                      网易云 / QQ / 酷狗三音源实现

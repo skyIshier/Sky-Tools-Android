@@ -4,16 +4,16 @@ plugins {
 }
 
 android {
-    namespace = "com.sky.companion"
+    namespace = "com.shier.skytools"
     compileSdk = 35
     buildToolsVersion = "35.0.0"
 
     defaultConfig {
-        applicationId = "com.sky.companion"
+        applicationId = "com.shier.skytools"
         minSdk = 26
         targetSdk = 34
-        versionCode = 96
-        versionName = "1.31.13"
+        versionCode = 97
+        versionName = "1.31.14"
     }
 
     compileOptions {

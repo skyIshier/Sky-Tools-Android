@@ -21,11 +21,11 @@
         android:label="@string/app_name"
         android:supportsRtl="true"
         android:theme="@style/AppTheme"
-        android:name="com.sky.companion.core.SkyApp"
+        android:name="com.shier.skytools.core.SkyApp"
         android:usesCleartextTraffic="true">
 
         <activity
-            android:name="com.sky.companion.ui.MainActivity"
+            android:name="com.shier.skytools.ui.MainActivity"
             android:exported="true"
             android:launchMode="singleTask"
             android:configChanges="orientation|screenSize|keyboardHidden|uiMode|screenLayout|smallestScreenSize"
@@ -37,20 +37,20 @@
         </activity>
 
         <activity
-            android:name="com.sky.companion.ui.WebLoginActivity"
+            android:name="com.shier.skytools.ui.WebLoginActivity"
             android:exported="false"
             android:configChanges="orientation|screenSize|keyboardHidden"
             android:windowSoftInputMode="adjustResize" />
 
         <activity
-            android:name="com.sky.companion.ui.ImagePickerActivity"
+            android:name="com.shier.skytools.ui.ImagePickerActivity"
             android:exported="false"
             android:theme="@style/TranslucentTheme"
             android:excludeFromRecents="true"
             android:taskAffinity="" />
 
         <activity
-            android:name="com.sky.companion.ui.CaptureActivity"
+            android:name="com.shier.skytools.ui.CaptureActivity"
             android:theme="@style/TranslucentTheme"
             android:exported="false"
             android:excludeFromRecents="true"
@@ -58,13 +58,13 @@
             android:taskAffinity="" />
 
         <provider
-            android:name="com.sky.companion.ui.ShareProvider"
+            android:name="com.shier.skytools.ui.ShareProvider"
             android:authorities="${applicationId}.share"
             android:exported="false"
             android:grantUriPermissions="true" />
 
         <provider
-            android:name="com.sky.companion.core.ApkProvider"
+            android:name="com.shier.skytools.core.ApkProvider"
             android:authorities="${applicationId}.apk"
             android:exported="false"
             android:grantUriPermissions="true" />
@@ -78,7 +78,7 @@
             android:permission="android.permission.INTERACT_ACROSS_USERS_FULL" />
 
         <service
-            android:name="com.sky.companion.ui.OverlayService"
+            android:name="com.shier.skytools.ui.OverlayService"
             android:exported="false"
             android:foregroundServiceType="specialUse">
             <property
@@ -87,7 +87,7 @@
         </service>
 
         <service
-            android:name="com.sky.companion.core.BlackholeVpnService"
+            android:name="com.shier.skytools.core.BlackholeVpnService"
             android:exported="false"
             android:permission="android.permission.BIND_VPN_SERVICE">
             <intent-filter>
@@ -96,17 +96,17 @@
         </service>
 
         <service
-            android:name="com.sky.companion.music.player.PlayerService"
+            android:name="com.shier.skytools.music.player.PlayerService"
             android:exported="false"
             android:foregroundServiceType="mediaPlayback" />
 
         <service
-            android:name="com.sky.companion.ui.ScreenCaptureService"
+            android:name="com.shier.skytools.ui.ScreenCaptureService"
             android:exported="false"
             android:foregroundServiceType="mediaProjection" />
 
         <service
-            android:name="com.sky.companion.ui.SkyAccessibilityService"
+            android:name="com.shier.skytools.ui.SkyAccessibilityService"
             android:exported="true"
             android:label="@string/acc_label"
             android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
