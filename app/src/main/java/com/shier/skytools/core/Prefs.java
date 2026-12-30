@@ -350,10 +350,6 @@ public final class Prefs {
     // ---------- Cached API results ----------
     public static void saveLastHeight(Context c, String json) { sp(c).edit().putString("last_height", json).apply(); }
     public static String lastHeight(Context c) { return sp(c).getString("last_height", ""); }
-    public static void savePid(Context c, String pid) { sp(c).edit().putString("pid", pid).apply(); }
-    public static String pid(Context c) { return sp(c).getString("pid", ""); }
-    public static void saveWings(Context c, String json) { sp(c).edit().putString("last_wings", json).apply(); }
-    public static String wings(Context c) { return sp(c).getString("last_wings", ""); }
 
     public static void clearAll(Context c) {
         sp(c).edit().clear().apply();

@@ -9,7 +9,6 @@ import com.shier.skytools.core.SkyData;
 import com.shier.skytools.core.NetBlackhole;
 import com.shier.skytools.music.player.PlayerService;
 import com.shier.skytools.core.DailyTrigger;
-import com.shier.skytools.core.WingsClient;
 import com.shier.skytools.core.QrUtil;
 import com.shier.skytools.core.HeightDecoder;
 import com.shier.skytools.core.HeightShare;
@@ -934,7 +933,6 @@ public class OverlayService extends Service {
                 {"calendar", "日历", "ic_calendar"},
                 {"tasks", "任务", "ic_tasks"},
                 {"notes", "备忘", "ic_note"},
-                {"wings", "光翼", "ic_wings"},
                 {"height", "身高", "ic_height"},
                 {"music", "音乐", "ic_music"},
                 {"settings", "设置", "ic_settings"}
@@ -1120,7 +1118,6 @@ public class OverlayService extends Service {
             case "calendar": v = buildCalendarTab(); break;
             case "tasks": v = buildTasksTab(); break;
             case "notes": v = buildNotesTab(); break;
-            case "wings": v = buildWingsTab(); break;
             case "height": v = buildHeightTab(); break;
             case "music": v = buildMusicTab(); break;
             case "settings": v = buildSettingsTab(); break;
@@ -1804,139 +1801,6 @@ public class OverlayService extends Service {
             Prefs.saveNotes(this, list);
             refreshContent();
         });
-    }
-
-    // ================================================================ TAB WINGS
-    private View buildWingsTab() {
-        LinearLayout col = Ui.col(this);
-        col.addView(Ui.tv(this, "光翼查询", 16, Ui.ink(this), Typeface.BOLD));
-        col.addView(Ui.tv(this, "按 Cloudflare 主线 → 国内备用 → 旧接口 自动尝试。", 10, Ui.ink2(this)));
-        col.addView(Ui.vspace(this, 8));
-        LinearLayout inputRow = Ui.row(this);
-        EditText pid = new EditText(this);
-        pid.setHint("角色短 ID");
-        pid.setText(Prefs.pid(this));
-        pid.setTextSize(13);
-        pid.setTextColor(Ui.ink(this));
-        pid.setHintTextColor(Ui.ink2(this));
-        pid.setBackground(Ui.roundStroke(this, Ui.surface2(this), Ui.divider(this), 12));
-        pid.setPadding(Ui.dp(this, 10), Ui.dp(this, 8), Ui.dp(this, 10), Ui.dp(this, 8));
-        pid.setSingleLine(true);
-        pid.setFocusable(true);
-        pid.setFocusableInTouchMode(true);
-        pid.setImeOptions(android.view.inputmethod.EditorInfo.IME_ACTION_DONE);
-        pid.setOnEditorActionListener((v, actionId, event) -> {
-            int ime = actionId & android.view.inputmethod.EditorInfo.IME_MASK_ACTION;
-            if (ime == android.view.inputmethod.EditorInfo.IME_ACTION_DONE
-                    || ime == android.view.inputmethod.EditorInfo.IME_ACTION_GO
-                    || (event != null && event.getKeyCode() == android.view.KeyEvent.KEYCODE_ENTER
-                        && event.getAction() == android.view.KeyEvent.ACTION_DOWN)) {
-                try {
-                    InputMethodManager imm = (InputMethodManager) getSystemService(INPUT_METHOD_SERVICE);
-                    if (imm != null) imm.hideSoftInputFromWindow(pid.getWindowToken(), 0);
-                } catch (Exception ignored) {}
-                pid.clearFocus();
-                onInputFocusLost();
-                return true;
-            }
-            return false;
-        });
-        pid.setOnTouchListener((v, e) -> {
-            if (e.getActionMasked() == MotionEvent.ACTION_DOWN) {
-                applyPanelInputMode(true);
-                pid.post(() -> focusInputAndShowIme(pid));
-            }
-            return false;
-        });
-        pid.setOnClickListener(v -> { applyPanelInputMode(true); focusInputAndShowIme(pid); });
-        pid.setOnFocusChangeListener((v, has) -> {
-            if (has) focusInputAndShowIme(pid);
-            else maybeExitInputMode();
-        });
-        pid.addTextChangedListener(new android.text.TextWatcher() {
-            @Override public void beforeTextChanged(CharSequence s2, int a, int b, int d2) {}
-            @Override public void onTextChanged(CharSequence s2, int a, int b, int d2) {}
-            @Override public void afterTextChanged(android.text.Editable s2) {
-                try { Prefs.savePid(OverlayService.this, s2.toString().trim()); } catch (Exception ignored) {}
-            }
-        });
-        inputRow.addView(pid, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1));
-        inputRow.addView(Ui.hspace(this, 6));
-        LinearLayout queryBtn = Ui.row(this);
-        queryBtn.setPadding(Ui.dp(this, 10), Ui.dp(this, 9), Ui.dp(this, 10), Ui.dp(this, 9));
-        queryBtn.setBackground(Ui.pressable(this, Ui.round(this, Ui.blue(this), 12), 12));
-        queryBtn.addView(Icon.view(this, R.drawable.ic_search, 14, Color.WHITE));
-        queryBtn.addView(Ui.hspace(this, 4));
-        queryBtn.addView(Ui.tv(this, "查询", 12, Color.WHITE, Typeface.BOLD));
-        queryBtn.setOnClickListener(v -> {
-            String id = pid.getText().toString().trim();
-            if (id.isEmpty()) { toast("请输入角色短 ID"); return; }
-            Prefs.savePid(this, id);
-            wingsLoading = true; wingsStatusText = "正在查询（自动切换线路）…"; refreshContent();
-            WingsClient.query(this, id, (html, raw, ok, error, line) -> handler.post(() -> {
-                wingsLoading = false;
-                if (ok) {
-                    wingsStatusText = "查询成功" + (line.isEmpty() ? "" : " · " + line) + " · 已缓存";
-                    wingsHtmlCache = html;
-                } else wingsStatusText = "查询失败：" + error;
-                if (expanded && contentHost != null) refreshContent();
-            }));
-        });
-        inputRow.addView(queryBtn);
-        col.addView(inputRow);
-        col.addView(Ui.vspace(this, 6));
-        if (!wingsStatusText.isEmpty()) col.addView(Ui.tv(this, wingsStatusText, 10, Ui.ink2(this)));
-        if (wingsLoading) {
-            LinearLayout loading = Ui.card(this, 12);
-            loading.addView(Ui.tv(this, "查询中，请稍候…", 12, Ui.ink2(this)));
-            col.addView(loading);
-        }
-        String html = wingsHtmlCache;
-        if (html == null) {
-            String cached = Prefs.wings(this);
-            if (!cached.isEmpty()) try { html = new org.json.JSONObject(cached).optString("html"); } catch (Exception ignored) {}
-        }
-        if (html != null && !html.isEmpty()) col.addView(renderWingsHtml(html));
-        return col;
-    }
-
-    private View renderWingsHtml(String html) {
-        LinearLayout col = Ui.col(this);
-        String stripped = html.replace("<div class='rowitem'>", "\nROW:").replace("</div>", "\n")
-                .replace("<h2>", "\nH2:").replace("<h3>", "\nH3:").replace("</h3>", "")
-                .replace("<b>", "").replace("</b>", "").replace("</span>", " | ").replace("<span class='ok'>", "").replace("<span class='miss'>", "").replace("<span>", "");
-        for (String r : stripped.split("\n")) {
-            r = r.replaceAll("<[^>]+>", "").trim();
-            if (r.isEmpty()) continue;
-            r = r.replace("&amp;", "&").replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", "\"").trim();
-            if (r.startsWith("H2:")) {
-                LinearLayout h = Ui.row(this);
-                h.addView(Icon.view(this, R.drawable.ic_wings, 16, Ui.blue(this)));
-                h.addView(Ui.hspace(this, 6));
-                h.addView(Ui.tv(this, r.substring(3).trim(), 14, Ui.ink(this), Typeface.BOLD));
-                col.addView(h); col.addView(Ui.vspace(this, 4));
-            } else if (r.startsWith("H3:")) {
-                TextView t = Ui.tv(this, r.substring(3).trim(), 12, Ui.blue(this), Typeface.BOLD);
-                t.setPadding(0, Ui.dp(this, 8), 0, Ui.dp(this, 3));
-                col.addView(t);
-            } else if (r.startsWith("ROW:")) {
-                String row = r.substring(4).trim();
-                LinearLayout rr = Ui.row(this);
-                rr.setPadding(Ui.dp(this, 8), Ui.dp(this, 4), Ui.dp(this, 8), Ui.dp(this, 4));
-                rr.setBackground(Ui.round(this, Ui.withAlpha(Ui.surface2(this), settings.opacity), 8));
-                boolean collected = row.contains("已收集");
-                rr.addView(Icon.view(this, collected ? R.drawable.ic_check : R.drawable.ic_close, 12, collected ? Ui.green(this) : Ui.ink2(this)));
-                rr.addView(Ui.hspace(this, 6));
-                rr.addView(Ui.tv(this, row.replace("|", " · "), 11, Ui.ink(this)), new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1));
-                col.addView(rr); col.addView(Ui.vspace(this, 3));
-            } else {
-                LinearLayout card = Ui.card(this, 8);
-                card.setBackground(Ui.round(this, Ui.withAlpha(Ui.surface2(this), settings.opacity), 12));
-                card.addView(Ui.tv(this, r, 11, Ui.ink(this)));
-                col.addView(card); col.addView(Ui.vspace(this, 5));
-            }
-        }
-        return col;
     }
 
     // ================================================================ TAB HEIGHT
@@ -4809,7 +4673,6 @@ public class OverlayService extends Service {
                 {"打开面板 · 日历", "tab:calendar", "0"},
                 {"打开面板 · 任务", "tab:tasks", "0"},
                 {"打开面板 · 备忘", "tab:notes", "0"},
-                {"打开面板 · 光翼", "tab:wings", "0"},
                 {"打开面板 · 身高", "tab:height", "0"},
 
         };

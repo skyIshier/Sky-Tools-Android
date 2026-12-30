@@ -2,11 +2,11 @@
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Min SDK](https://img.shields.io/badge/minSdk-26-green.svg)]()
-[![Version](https://img.shields.io/badge/version-1.31.14-orange.svg)]()
+[![Version](https://img.shields.io/badge/version-1.31.15-orange.svg)]()
 [![Platform](https://img.shields.io/badge/platform-Android%208.0%2B-blue.svg)]()
 
 SkyTools 是一款《光·遇》（Sky: Children of the Light）玩家的 Android 伴侣工具箱：
-每日任务、活动日历、备忘录、任务清单、光翼查询、身高测算、二维码识别，以及一套可高度定制的悬浮窗体系（主悬浮球 + 独立快捷浮球）。
+每日任务、活动日历、备忘录、任务清单、身高测算、二维码识别，以及一套可高度定制的悬浮窗体系（主悬浮球 + 独立快捷浮球）。
 
 > 本项目与 thatgamecompany / 网易无关，为第三方非官方工具。所有数据均保存在本机。
 
@@ -20,7 +20,6 @@ SkyTools 是一款《光·遇》（Sky: Children of the Light）玩家的 Androi
   - 主界面 / 悬浮窗全部使用 iOS 风格底部 Action Sheet 与弹性动效
 - **活动日历**：活动日、复刻、特殊事件（碎石 / 红石雨等），遇境 / 云巢天气与
   下次变化倒计时、碎石降落实时倒计时，日期详情
-- **光翼查询**：输入角色短 ID，按 Cloudflare 主线 → 国内备用 → 旧接口自动切换查询并缓存结果
 - **身高测算**：屏幕识别二维码或手动粘贴二维码内容，自动解析身高号数与角色 ID；结果支持一键复制或生成分享截图
 - **二维码识别**：识别时自动隐藏全部悬浮窗，识别完成后恢复
 - **备忘录与任务**：本地轻量记录，自动保存
@@ -77,7 +76,6 @@ app/src/main/java/com/shier/skytools/
 │   ├── Prefs.java          设置、快捷操作、备忘、任务持久化
 │   ├── SkyData.java        日历 / 活动 / 地图 / 时间数据
 │   ├── DailyTrigger.java   「查看每日任务」触发链（拉起光遇 → 发送键值）
-│   ├── WingsClient.java    光翼查询客户端（多线路）
 │   ├── QrUtil.java         二维码解码
 │   ├── HeightDecoder.java  身高二维码解析
 │   ├── HeightShare.java    身高结果分享卡片

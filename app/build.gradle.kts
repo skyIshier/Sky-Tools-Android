@@ -12,8 +12,8 @@ android {
         applicationId = "com.shier.skytools"
         minSdk = 26
         targetSdk = 34
-        versionCode = 97
-        versionName = "1.31.14"
+        versionCode = 98
+        versionName = "1.31.15"
     }
 
     compileOptions {

@@ -7,7 +7,6 @@ package com.shier.skytools.ui;
 import com.shier.skytools.core.Prefs;
 import com.shier.skytools.core.SkyData;
 import com.shier.skytools.core.DailyTrigger;
-import com.shier.skytools.core.WingsClient;
 import com.shier.skytools.core.QrUtil;
 import com.shier.skytools.core.HeightDecoder;
 import com.shier.skytools.core.HeightShare;
@@ -66,11 +65,6 @@ public class MainActivity extends Activity {
     private HeightDecoder.Result heightResult;
     private MusicTab musicTab;
     private LinearLayout rootView;
-    private String wingsStatusText = "";
-    private String[] wingsHealthStatus = null;
-    private String[] wingsHealthDetail = null;
-    private boolean wingsHealthChecking = false;
-    private boolean wingsLoading = false;
     private BroadcastReceiver refreshReceiver;
     private int savedScrollY = -1;
     private String lastStaggeredTab = null;
@@ -257,7 +251,7 @@ public class MainActivity extends Activity {
         String[][] tabs = {
                 {"home", "首页", "ic_spark"}, {"calendar", "日历", "ic_calendar"},
                 {"notes", "备忘", "ic_note"}, {"tasks", "任务", "ic_tasks"},
-                {"wings", "光翼", "ic_wings"}, {"height", "身高", "ic_height"},
+                {"height", "身高", "ic_height"},
                 {"music", "音乐", "ic_music"},
                 {"settings", "设置", "ic_settings"}
         };
@@ -345,7 +339,6 @@ public class MainActivity extends Activity {
             case "calendar": v = buildCalendar(); break;
             case "notes": v = buildNotes(); break;
             case "tasks": v = buildTasks(); break;
-            case "wings": v = buildWings(); break;
             case "height": v = buildHeight(); break;
             case "music": v = buildMusic(); break;
             case "settings": v = buildSettings(); break;
@@ -500,8 +493,6 @@ public class MainActivity extends Activity {
         col.addView(links);
         col.addView(Ui.vspace(this, 8));
         LinearLayout links2 = Ui.row(this);
-        links2.addView(Ui.iconBtn(this, R.drawable.ic_wings, "光翼查询", false, v -> selectTab("wings")), new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1));
-        links2.addView(Ui.hspace(this, 8));
         links2.addView(Ui.iconBtn(this, R.drawable.ic_height, "测身高", false, v -> selectTab("height")), new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1));
         col.addView(links2);
         return col;
@@ -933,149 +924,6 @@ public class MainActivity extends Activity {
             col.addView(card);
             col.addView(Ui.vspace(this, 10));
         }
-        return col;
-    }
-
-    private View buildWings() {
-        LinearLayout col = Ui.col(this);
-        col.addView(Ui.iconTextRow(this, R.drawable.ic_wings, "光翼查询", Ui.ink(this), 22));
-        col.addView(Ui.tv(this, "输入角色短 ID；自动按 Cloudflare 主线 → 国内备用 → 旧接口 依次尝试。", 12, Ui.ink2(this)));
-        col.addView(Ui.vspace(this, 10));
-        final EditText pid = new EditText(this);
-        pid.setHint("角色短 ID");
-        pid.setText(Prefs.pid(this));
-        pid.setTextSize(15);
-        pid.setTextColor(Ui.ink(this));
-        pid.setHintTextColor(Ui.ink2(this));
-        pid.setBackground(Ui.roundStroke(this, Ui.surface(this), Ui.divider(this), 12));
-        pid.setPadding(Ui.dp(this, 14), Ui.dp(this, 12), Ui.dp(this, 14), Ui.dp(this, 12));
-        pid.addTextChangedListener(new android.text.TextWatcher() {
-            @Override public void beforeTextChanged(CharSequence s2, int a, int b, int c) {}
-            @Override public void onTextChanged(CharSequence s2, int a, int b, int c) {}
-            @Override public void afterTextChanged(android.text.Editable s2) {
-                try { Prefs.savePid(MainActivity.this, s2.toString().trim()); } catch (Exception ignored) {}
-            }
-        });
-        col.addView(pid);
-        col.addView(Ui.vspace(this, 8));
-        final TextView status = Ui.tv(this, wingsStatusText, 12, Ui.ink2(this));
-        final LinearLayout result = Ui.col(this);
-        col.addView(Ui.iconBtn(this, R.drawable.ic_search, wingsLoading ? "查询中…" : "查询", true, v -> {
-            String id = pid.getText().toString().trim();
-            if (id.isEmpty()) { status.setText("请输入角色短 ID"); return; }
-            Prefs.savePid(this, id);
-            wingsLoading = true; wingsStatusText = "正在查询（自动切换线路）…"; status.setText(wingsStatusText);
-            result.removeAllViews();
-            WingsClient.query(this, id, (html, raw, ok, error, line) -> runOnUiThread(() -> {
-                wingsLoading = false;
-                if (ok) {
-                    wingsStatusText = "查询成功" + (line.isEmpty() ? "" : " · " + line) + "，已缓存结果";
-                    status.setText(wingsStatusText);
-                    result.removeAllViews();
-                    result.addView(renderWingsHtml(html));
-                } else {
-                    wingsStatusText = "查询失败：" + error;
-                    status.setText(wingsStatusText);
-                    result.removeAllViews();
-                    String cached = Prefs.wings(this);
-                    if (!cached.isEmpty()) {
-                        try {
-                            org.json.JSONObject o = new org.json.JSONObject(cached);
-                            result.addView(Ui.tv(this, "上次查询结果", 12, Ui.ink2(this), Typeface.BOLD));
-                            result.addView(renderWingsHtml(o.optString("html")));
-                        } catch (Exception ignored) {}
-                    }
-                }
-            }));
-        }));
-        col.addView(Ui.vspace(this, 6));
-        col.addView(status);
-        col.addView(Ui.vspace(this, 8));
-
-        // 线路健康检查
-        LinearLayout healthRow = Ui.row(this);
-        healthRow.addView(Ui.iconBtn(this, R.drawable.ic_refresh, wingsHealthChecking ? "检测中…" : "检查线路", false, v -> {
-            if (wingsHealthChecking) return;
-            wingsHealthChecking = true; wingsHealthStatus = null; wingsHealthDetail = null;
-            WingsClient.checkHealth((statuses, details) -> runOnUiThread(() -> {
-                wingsHealthChecking = false;
-                wingsHealthStatus = statuses; wingsHealthDetail = details;
-                selectTab("wings");
-            }));
-        }));
-        healthRow.addView(Ui.hspace(this, 8));
-        healthRow.addView(Ui.tv(this, "Cloudflare 主线 · 国内备用 · 旧接口", 11, Ui.ink2(this)), new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1));
-        col.addView(healthRow);
-        col.addView(Ui.vspace(this, 8));
-        if (wingsHealthStatus != null) {
-            LinearLayout hc = Ui.card(this, 12);
-            hc.addView(Ui.tv(this, "线路健康状态", 12, Ui.ink2(this), Typeface.BOLD));
-            hc.addView(Ui.vspace(this, 5));
-            for (int i = 0; i < wingsHealthStatus.length && i < WingsClient.LINE_NAMES.length; i++) {
-                String st = wingsHealthStatus[i];
-                boolean ok = "ok".equals(st);
-                LinearLayout hr = Ui.row(this);
-                hr.setPadding(0, Ui.dp(this, 4), 0, Ui.dp(this, 4));
-                hr.addView(Icon.view(this, ok ? R.drawable.ic_check : R.drawable.ic_close, 14, ok ? Ui.green(this) : Ui.red(this)));
-                hr.addView(Ui.hspace(this, 8));
-                hr.addView(Ui.tv(this, WingsClient.LINE_NAMES[i], 13, Ui.ink(this), Typeface.BOLD), new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1));
-                String detail = wingsHealthDetail != null && wingsHealthDetail.length > i ? wingsHealthDetail[i] : "";
-                hr.addView(Ui.tv(this, st + (detail.isEmpty() ? "" : " · " + detail), 11, ok ? Ui.green(this) : Ui.ink2(this)));
-                hc.addView(hr);
-            }
-            col.addView(hc);
-            col.addView(Ui.vspace(this, 10));
-        }
-
-        String cachedHtml = prefsWingsHtml();
-        if (!cachedHtml.isEmpty()) {
-            result.addView(Ui.tv(this, "上次查询结果", 12, Ui.ink2(this), Typeface.BOLD));
-            result.addView(renderWingsHtml(cachedHtml));
-        }
-        col.addView(result);
-        return col;
-    }
-
-    private String prefsWingsHtml() {
-        String cached = Prefs.wings(this);
-        if (cached.isEmpty()) return "";
-        try { return new org.json.JSONObject(cached).optString("html"); } catch (Exception e) { return ""; }
-    }
-
-    private View renderWingsHtml(String html) {
-        LinearLayout col = Ui.col(this);
-        String stripped = html.replace("<div class='rowitem'>", "\nROW:").replace("</div>", "\n")
-                .replace("<h2>", "\nH2:").replace("<h3>", "\nH3:").replace("</h3>", "")
-                .replace("<b>", "").replace("</b>", "").replace("</span>", " | ").replace("<span class='ok'>", "").replace("<span class='miss'>", "").replace("<span>", "");
-        for (String r : stripped.split("\n")) {
-            r = r.replaceAll("<[^>]+>", "").trim();
-            if (r.isEmpty()) continue;
-            r = r.replace("&amp;", "&").replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", "\"").trim();
-            if (r.startsWith("H2:")) {
-                TextView t = Ui.tv(this, r.substring(3).trim(), 16, Ui.ink(this), Typeface.BOLD);
-                t.setPadding(0, Ui.dp(this, 8), 0, Ui.dp(this, 4));
-                col.addView(t);
-            } else if (r.startsWith("H3:")) {
-                TextView t = Ui.tv(this, r.substring(3).trim(), 13, Ui.blue(this), Typeface.BOLD);
-                t.setPadding(0, Ui.dp(this, 8), 0, Ui.dp(this, 4));
-                col.addView(t);
-            } else if (r.startsWith("ROW:")) {
-                String row = r.substring(4).trim();
-                LinearLayout rr = Ui.row(this);
-                rr.setPadding(Ui.dp(this, 8), Ui.dp(this, 5), Ui.dp(this, 8), Ui.dp(this, 5));
-                rr.setBackground(Ui.round(this, Ui.withAlpha(Ui.surface2(this), settings.opacity), 8));
-                boolean done = row.contains("已收集");
-                rr.addView(Icon.view(this, done ? R.drawable.ic_check : R.drawable.ic_close, 13, done ? Ui.green(this) : Ui.ink2(this)));
-                rr.addView(Ui.hspace(this, 6));
-                rr.addView(Ui.tv(this, row.replace("|", " · "), 12, Ui.ink(this)), new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1));
-                col.addView(rr); col.addView(Ui.vspace(this, 4));
-            } else {
-                LinearLayout card = Ui.card(this, 10);
-                card.addView(Ui.tv(this, r, 12, Ui.ink(this)));
-                col.addView(card); col.addView(Ui.vspace(this, 6));
-            }
-        }
-        if (col.getChildCount() == 0) col.addView(Ui.tv(this, "暂无结果", 13, Ui.ink2(this)));
         return col;
     }
 
@@ -1689,7 +1537,6 @@ public class MainActivity extends Activity {
                 {"打开面板 · 日历", "tab:calendar", "0"},
                 {"打开面板 · 任务", "tab:tasks", "0"},
                 {"打开面板 · 备忘", "tab:notes", "0"},
-                {"打开面板 · 光翼", "tab:wings", "0"},
                 {"打开面板 · 身高", "tab:height", "0"},
 
         };
