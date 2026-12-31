@@ -4217,94 +4217,96 @@ public class OverlayService extends Service {
      * （球在上半屏朝下、下半屏朝上、贴左边朝右、贴右边朝左），
      * 弧心可沿垂直轴平移保证整弧落在屏内；点任意空白处关闭。
      */
-    /** 轮盘布局：返回每个按钮左上角坐标 [x0,y0,x1,y1...]；找不到返回 null。 */
-    private float[] findWheelLayout(float cx, float cy, float rb, int btn, int colH,
-                                    int n, int mx, int mt, int mb) {
-        float rMin = rb + btn / 2f + Ui.dp(this, 6);
-        float rMax = rMin + Ui.dp(this, 260);
-        double centerTheta = Math.atan2(oh() / 2f - cy, ow() / 2f - cx);
-        float[] best = null;
-        double bestScore = Double.MAX_VALUE;
-        int[] spreads = {150, 120, 90, 60};
-        for (int dirStep = 0; dirStep <= 18; dirStep++) {
-            for (int sgn = 0; sgn < (dirStep == 0 ? 1 : 2); sgn++) {
-                double theta = centerTheta + Math.toRadians((sgn == 0 ? 1 : -1) * dirStep * 10.0);
-                for (int sp : spreads) {
-                    double spread = Math.toRadians(sp);
-                    for (float r = rMin; r <= rMax; r += 4f) {
-                        float[] pos = new float[n * 2];
-                        boolean ok = true;
-                        for (int i = 0; i < n && ok; i++) {
-                            double phi = n == 1 ? theta : theta - spread / 2.0 + spread * i / (n - 1);
-                            float bx = (float) (cx + r * Math.cos(phi)) - btn / 2f;
-                            float by = (float) (cy + r * Math.sin(phi)) - btn / 2f;
-                            if (bx < mx || bx + btn > ow() - mx || by < mt || by + colH > oh() - mb) { ok = false; break; }
-                            if (distPointRect(cx, cy, bx, by, btn, colH) < rb + Ui.dp(this, 3)) { ok = false; break; }
-                            for (int j = 0; j < i; j++) {
-                                if (rectOverlap(bx, by, btn, colH, pos[j * 2], pos[j * 2 + 1], btn, colH, Ui.dp(this, 4))) {
-                                    ok = false; break;
-                                }
-                            }
-                            pos[i * 2] = bx; pos[i * 2 + 1] = by;
-                        }
-                        if (ok) {
-                            double score = (r - rMin) + dirStep * 6.0 + (150 - sp) * 0.9;
-                            if (score < bestScore) { bestScore = score; best = pos; }
-                            break;   // 该方向该展开角的最小可行半径已找到
-                        }
-                    }
+    /**
+     * 轮盘按钮位置（按用户规则，不做复杂搜索）：
+     * - 球在中间区域：n 个按钮就按 上/下/左/右 四个方向各放一个（不够 4 个就依序取）。
+     * - 球靠边/靠角：朝屏幕中心方向在球旁边排一条直线（横排或竖排，
+     *   选空间大的那一维），并整条线贴在该侧不被遮挡。
+     * 返回每个按钮左上角 [x0,y0,x1,y1...]（相对全屏）；全局坐标。
+     */
+    private float[] wheelPositions(float cx, float cy, int rb, int btn, int colH, int n) {
+        float ow = ow(), oh = oh();
+        int mx = Ui.dp(this, 8), mt = Ui.dp(this, 10), mb = Ui.dp(this, 34);
+        int gap = Ui.dp(this, 10);
+        float[] pos = new float[n * 2];
+        // 距四边距离
+        float dl = cx - rb, dr = ow - cx - rb, dt = cy - rb, db = oh - cy - rb;
+        boolean nearLeft = dl < btn + gap + mx, nearRight = dr < btn + gap + mx;
+        boolean nearTop = dt < colH + gap + mt, nearBottom = db < colH + gap + mb;
+        if (!nearLeft && !nearRight && !nearTop && !nearBottom) {
+            // 中间：上 / 下 / 左 / 右 各一个
+            for (int i = 0; i < n; i++) {
+                float x, y;
+                switch (i % 4) {
+                    case 0: x = cx - btn / 2f; y = cy - rb - gap - colH; break;      // 上
+                    case 1: x = cx - btn / 2f; y = cy + rb + gap; break;              // 下
+                    case 2: x = cx - rb - gap - btn; y = cy - colH / 2f; break;       // 左
+                    default: x = cx + rb + gap; y = cy - colH / 2f; break;           // 右
                 }
+                pos[i * 2] = x; pos[i * 2 + 1] = y;
             }
+            return clampAll(pos, n, btn, colH, ow, oh, mx, mt, mb);
         }
-        return best;
+        // 靠边/靠角：朝屏幕中心排一条直线
+        boolean centerLeft = cx < ow / 2f;     // 球在左半屏 → 往右排
+        boolean centerTop = cy < oh / 2f;      // 球在上半屏 → 往下排
+        float totalH = n * btn + (n - 1) * gap;
+        float totalV = n * colH + (n - 1) * gap;
+        boolean horiz = Math.abs(ow / 2f - cx) >= Math.abs(oh / 2f - cy);
+        if (totalH > (ow - mx * 2) + 0.5f) horiz = false;   // 横排放不下 → 竖排
+        if (totalV > (oh - mt - mb) + 0.5f) horiz = true;   // 竖排放不下 → 横排
+        float total = horiz ? totalH : totalV;
+        if (horiz) {
+            // 朝中心横向排一条直线，纵向与球对齐
+            float x0 = centerLeft ? cx + rb + gap : cx - rb - gap - total;
+            if (x0 < mx) x0 = mx;
+            if (x0 + total > ow - mx) x0 = Math.max(mx, ow - mx - total);
+            float y0 = Math.max(mt, Math.min(cy - colH / 2f, oh - mb - colH));
+            for (int i = 0; i < n; i++) { pos[i * 2] = x0 + i * (btn + gap); pos[i * 2 + 1] = y0; }
+        } else {
+            // 朝中心纵向排一条直线，横向与球对齐
+            float y0 = centerTop ? cy + rb + gap : cy - rb - gap - total;
+            if (y0 < mt) y0 = mt;
+            if (y0 + total > oh - mb) y0 = Math.max(mt, oh - mb - total);
+            float x0 = Math.max(mx, Math.min(cx - btn / 2f, ow - mx - btn));
+            for (int i = 0; i < n; i++) { pos[i * 2] = x0; pos[i * 2 + 1] = y0 + i * (colH + gap); }
+        }
+        return clampAll(pos, n, btn, colH, ow, oh, mx, mt, mb);
     }
 
-    private static float distPointRect(float px, float py, float rx, float ry, float rw, float rh) {
-        float dx = Math.max(rx - px, Math.max(0, px - (rx + rw)));
-        float dy = Math.max(ry - py, Math.max(0, py - (ry + rh)));
-        return (float) Math.hypot(dx, dy);
-    }
-
-    private static boolean rectOverlap(float ax, float ay, float aw, float ah,
-                                       float bx, float by, float bw, float bh, float gap) {
-        return !(ax + aw + gap <= bx || bx + bw + gap <= ax || ay + ah + gap <= by || by + bh + gap <= ay);
+    /** 把整组按钮平移进屏幕（不改变相互间距）。 */
+    private float[] clampAll(float[] pos, int n, int btn, int colH, float ow, float oh, int mx, int mt, int mb) {
+        float minX = Float.MAX_VALUE, minY = Float.MAX_VALUE, maxX = -Float.MAX_VALUE, maxY = -Float.MAX_VALUE;
+        for (int i = 0; i < n; i++) {
+            minX = Math.min(minX, pos[i * 2]); minY = Math.min(minY, pos[i * 2 + 1]);
+            maxX = Math.max(maxX, pos[i * 2] + btn); maxY = Math.max(maxY, pos[i * 2 + 1] + colH);
+        }
+        float dx = 0, dy = 0;
+        if (maxX > ow - mx) dx = (ow - mx) - maxX;
+        if (minX + dx < mx) dx += mx - (minX + dx);
+        if (maxY > oh - mb) dy = (oh - mb) - maxY;
+        if (minY + dy < mt) dy += mt - (minY + dy);
+        for (int i = 0; i < n; i++) { pos[i * 2] += dx; pos[i * 2 + 1] += dy; }
+        return pos;
     }
 
     private void showBallWheel() {
         dismissBallWheel();
         if (ballView == null) return;
         List<String> kinds = Prefs.ballLongActions(this);
-        if (kinds.size() > 4) kinds = new ArrayList<>(kinds.subList(0, 4));   // 轮盘最多 4 个，多了会挤
+        if (kinds.size() > 4) kinds = new ArrayList<>(kinds.subList(0, 4));   // 最多 4 个
         int n = kinds.size();
         if (n == 0) return;
 
         int bs = Ui.dp(this, settings.ballSizeDp);
-        float rb = bs / 2f;
+        int rb = bs / 2;
         float cx = ballParams.x + rb;
         float cy = ballParams.y + rb;
         int btnDp = 48;
         int btn = Ui.dp(this, btnDp);
-        int labelH = Ui.dp(this, 16);
-        int colH = btn + Ui.dp(this, 2) + labelH;
-        int mx = Ui.dp(this, 6), mt = Ui.dp(this, 8), mb = Ui.dp(this, 34);
+        int colH = btn + Ui.dp(this, 2) + Ui.dp(this, 16);
 
-        // 整个按钮列（圆形+文字标签）按矩形做碰撞检测：
-        // 不出屏、不压主球、互不重叠；方向以「朝屏幕中心」为基准扫描，
-        // 贴边 / 靠角时自动换角度与半径，避免旧版只按圆心距算导致遮挡。
-        float[] bestPos = findWheelLayout(cx, cy, rb, btn, colH, n, mx, mt, mb);
-        if (bestPos == null) bestPos = findWheelLayout(cx, cy, rb, btn, colH, n, mx, mt, Ui.dp(this, 4));
-        if (bestPos == null) {
-            // 最后兜底：沿离球最远的一条横边排一行（必然互不重叠）
-            bestPos = new float[n * 2];
-            int gap = Ui.dp(this, 10);
-            int need = n * btn + (n - 1) * gap;
-            int pad = Math.max(mx + Ui.dp(this, 4), (ow() - need) / 2);
-            float y = cy > oh() / 2f ? mt : (oh() - mb - colH);
-            for (int i = 0; i < n; i++) {
-                float x = Math.min(ow() - mx - btn, pad + i * (btn + gap));
-                bestPos[i * 2] = x; bestPos[i * 2 + 1] = y;
-            }
-        }
+        float[] pos = wheelPositions(cx, cy, rb, btn, colH, n);
 
         wheelBackdrop = new View(this);
         wheelBackdrop.setBackgroundColor(0x30000000);
@@ -4327,12 +4329,11 @@ public class OverlayService extends Service {
                 | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
                 | WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS;
         applyGlass(llp); llp.x = 0; llp.y = 0;
-        // 点空白处（非按钮）关闭轮盘
         layer.setOnTouchListener((v, e) -> { dismissBallWheel(); return true; });
 
         for (int i = 0; i < n; i++) {
             final String kind = kinds.get(i);
-            float bx = bestPos[i * 2], by = bestPos[i * 2 + 1];
+            float bx = pos[i * 2], by = pos[i * 2 + 1];
 
             String label = ballQuickLabel(kind);
             int accent = Ui.blue(this);
@@ -4366,7 +4367,6 @@ public class OverlayService extends Service {
             flp.leftMargin = Math.round(bx);
             flp.topMargin = Math.round(by);
             layer.addView(col, flp);
-            // 从球心弹出
             float fromX = cx - (bx + btn / 2f), fromY = cy - (by + btn / 2f);
             col.setTranslationX(fromX); col.setTranslationY(fromY);
             col.setAlpha(0f); col.setScaleX(0.4f); col.setScaleY(0.4f);
