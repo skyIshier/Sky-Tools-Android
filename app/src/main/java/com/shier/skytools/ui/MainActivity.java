@@ -296,7 +296,7 @@ public class MainActivity extends Activity {
     }
 
     private void updateNav() {
-        String[] keys = {"home", "calendar", "notes", "tasks", "wings", "height", "music", "settings"};
+        String[] keys = {"home", "calendar", "notes", "tasks", "height", "music", "settings"};
         for (int i = 0; i < navItems.size(); i++) {
             boolean active = keys[i].equals(currentTab);
             LinearLayout item = navItems.get(i);
@@ -1129,6 +1129,8 @@ public class MainActivity extends Activity {
                     String json = new String(bos.toByteArray(), java.nio.charset.StandardCharsets.UTF_8);
                     if (Prefs.importBackup(this, json)) {
                         settings = Prefs.settings(this);
+                        // 音乐队列：磁盘已写入，但内存里的 Bus 队列要重新加载，否则显示没歌
+                        try { com.shier.skytools.music.QueueStore.restore(); } catch (Exception ignored) {}
                         Toast.makeText(this, "恢复成功，界面已刷新", Toast.LENGTH_SHORT).show();
                         try { sendBroadcast(new Intent("com.shier.skytools.OVERLAY_REFRESH")); } catch (Exception ignored) {}
                         buildRoot();
