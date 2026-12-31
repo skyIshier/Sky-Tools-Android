@@ -4232,10 +4232,7 @@ public class OverlayService extends Service {
         int mx = Ui.dp(this, 8), mt = Ui.dp(this, 10);
         int labelTail = colH - btn + Ui.dp(this, 6);   // 标签 + 余量
         int mb = labelTail;                            // 底部预留（防标签被裁）
-        int gap = Ui.dp(this, 14);
-        // 视觉补偿：文字标签挂在圆下方，圆+标签的视觉重心比圆心低半个标签高——
-        // 整组上移这个量，肉眼看上去按钮组正好围着球（不再整体偏下）。
-        final float upShift = (colH - btn) / 2f;
+        int gap = Ui.dp(this, 12);
         float[] pos = new float[n * 2];
         // 球边缘到屏幕边的空隙
         float dl = cx - rb, dr = ow - cx - rb, dt = cy - rb, db = oh - cy - rb;
@@ -4253,7 +4250,6 @@ public class OverlayService extends Service {
                 }
                 pos[i * 2] = x; pos[i * 2 + 1] = y;
             }
-            for (int i = 0; i < n; i++) pos[i * 2 + 1] -= upShift;
             return clampCircles(pos, n, btn, ow, oh, mx, mt, mb);
         }
         // 靠边/靠角：朝屏幕中心方向排一条直线
@@ -4279,7 +4275,6 @@ public class OverlayService extends Service {
             float x0 = Math.max(mx, Math.min(cx - btn / 2f, ow - mx - btn));
             for (int i = 0; i < n; i++) { pos[i * 2] = x0; pos[i * 2 + 1] = y0 + i * (btn + gap); }
         }
-        for (int i = 0; i < n; i++) pos[i * 2 + 1] -= upShift;
         return clampCircles(pos, n, btn, ow, oh, mx, mt, mb);
     }
 
@@ -4302,38 +4297,39 @@ public class OverlayService extends Service {
     private void showBallWheel() {
         dismissBallWheel();
         if (ballView == null) return;
-        List<String> kinds = Prefs.ballLongActions(this);
-        if (kinds.size() > 4) kinds = new ArrayList<>(kinds.subList(0, 4));   // 最多 4 个
-        int n = kinds.size();
+        final List<String> kindsRaw = Prefs.ballLongActions(this);
+        final List<String> kinds = kindsRaw.size() > 4
+                ? new ArrayList<>(kindsRaw.subList(0, 4)) : kindsRaw;   // 最多 4 个
+        final int n = kinds.size();
         if (n == 0) return;
 
-        int bs = Ui.dp(this, settings.ballSizeDp);
-        int rb = bs / 2;
-        // 球心用实际屏幕坐标（消除任何窗口坐标系差异），失败再回退到窗口参数推算
-        float cx, cy;
+        final int bs = Ui.dp(this, settings.ballSizeDp);
+        final int rb = bs / 2;
+        // 球心：主球的实测屏幕坐标
+        float cxTmp, cyTmp;
         try {
             int[] loc = new int[2];
             ballView.getLocationOnScreen(loc);
-            cx = loc[0] + ballView.getWidth() / 2f;
-            cy = loc[1] + ballView.getHeight() / 2f;
+            cxTmp = loc[0] + ballView.getWidth() / 2f;
+            cyTmp = loc[1] + ballView.getHeight() / 2f;
         } catch (Exception e) {
-            cx = ballParams.x + rb;
-            cy = ballParams.y + rb;
+            cxTmp = ballParams.x + rb;
+            cyTmp = ballParams.y + rb;
         }
-        int btnDp = 48;
-        int btn = Ui.dp(this, btnDp);
-        int colH = btn + Ui.dp(this, 2) + Ui.dp(this, 16);
-
-        float[] pos = wheelPositions(cx, cy, rb, btn, colH, n);
+        final float cx = cxTmp, cy = cyTmp;
+        final int btnDp = 48;
+        final int btn = Ui.dp(this, btnDp);
+        final int colH = btn + Ui.dp(this, 2) + Ui.dp(this, 16);
+        // 按钮位置（屏幕坐标）
+        final float[] pos = wheelPositions(cx, cy, rb, btn, colH, n);
 
         wheelBackdrop = new View(this);
         wheelBackdrop.setBackgroundColor(0x30000000);
         WindowManager.LayoutParams blp = baseParams(WindowManager.LayoutParams.MATCH_PARENT,
                 WindowManager.LayoutParams.MATCH_PARENT, false);
         blp.flags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
-                | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
-                | WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS;
-        applyGlass(blp); blp.x = 0; blp.y = 0;
+                | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN;
+        blp.x = 0; blp.y = 0;
         wheelBackdrop.setOnTouchListener((v, e) -> { dismissBallWheel(); return true; });
         try { wm.addView(wheelBackdrop, blp); } catch (Exception e) { wheelBackdrop = null; return; }
         wheelBackdrop.setAlpha(0f);
@@ -4344,55 +4340,66 @@ public class OverlayService extends Service {
         WindowManager.LayoutParams llp = baseParams(WindowManager.LayoutParams.MATCH_PARENT,
                 WindowManager.LayoutParams.MATCH_PARENT, false);
         llp.flags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
-                | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
-                | WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS;
-        applyGlass(llp); llp.x = 0; llp.y = 0;
+                | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN;
+        llp.x = 0; llp.y = 0;
         layer.setOnTouchListener((v, e) -> { dismissBallWheel(); return true; });
+        try { wm.addView(layer, llp); } catch (Exception e) { wheelLayer = null; return; }
 
-        for (int i = 0; i < n; i++) {
-            final String kind = kinds.get(i);
-            float bx = pos[i * 2], by = pos[i * 2 + 1];
+        // 关键：容器先上屏、完成布局后「实测」它在屏幕上的原点，
+        // 再把屏幕坐标换算成容器内坐标——窗口坐标系无论差多少（状态栏 inset 等）都被抵消。
+        layer.post(() -> {
+            if (wheelLayer != layer) return;   // 已被关闭
+            try {
+                int[] lloc = new int[2];
+                layer.getLocationOnScreen(lloc);
+                final float ox = lloc[0], oy = lloc[1];
+                final float cxL = cx - ox, cyL = cy - oy;   // 球心（容器坐标）
+                for (int i = 0; i < n; i++) {
+                    final String kind = kinds.get(i);
+                    final float sx = pos[i * 2] - ox, sy = pos[i * 2 + 1] - oy;   // 按钮（容器坐标）
 
-            String label = ballQuickLabel(kind);
-            int accent = Ui.blue(this);
-            boolean netOn = "net".equals(kind) && NetBlackhole.running;
-            if (netOn) { label = "恢复联网"; accent = Ui.orange(this); }
+                    String label = ballQuickLabel(kind);
+                    int accent = Ui.blue(this);
+                    boolean netOn = "net".equals(kind) && NetBlackhole.running;
+                    if (netOn) { label = "恢复联网"; accent = Ui.orange(this); }
 
-            LinearLayout col = Ui.col(this);
-            col.setGravity(Gravity.CENTER_HORIZONTAL);
-            FrameLayout circle = new FrameLayout(this);
-            GradientDrawable cbg = new GradientDrawable();
-            cbg.setShape(GradientDrawable.OVAL);
-            cbg.setColor(netOn ? Ui.orange(this) : Ui.withAlpha(Ui.surface(this), 0.97f));
-            cbg.setStroke(Ui.dp(this, 1), accent);
-            circle.setBackground(cbg);
-            circle.setElevation(Ui.dp(this, 10));
-            int ic = Ui.dp(this, Math.round(btnDp * 0.5f));
-            circle.addView(Icon.view(this, ballQuickIcon(kind), btnDp * 0.5f, netOn ? Color.WHITE : accent),
-                    new FrameLayout.LayoutParams(ic, ic, Gravity.CENTER));
-            col.addView(circle, new LinearLayout.LayoutParams(btn, btn));
-            col.addView(Ui.vspace(this, 2));
-            TextView lab = Ui.tv(this, label, 10, netOn ? accent : Ui.ink(this), Typeface.BOLD);
-            lab.setSingleLine(true);
-            lab.setGravity(Gravity.CENTER);
-            col.addView(lab, new LinearLayout.LayoutParams(btn, LinearLayout.LayoutParams.WRAP_CONTENT));
-            col.setOnClickListener(v -> {
-                v.performHapticFeedback(android.view.HapticFeedbackConstants.VIRTUAL_KEY);
-                dismissBallWheel();
-                runBallQuickAction(kind);
-            });
-            FrameLayout.LayoutParams flp = new FrameLayout.LayoutParams(btn, FrameLayout.LayoutParams.WRAP_CONTENT);
-            flp.leftMargin = Math.round(bx);
-            flp.topMargin = Math.round(by);
-            layer.addView(col, flp);
-            float fromX = cx - (bx + btn / 2f), fromY = cy - (by + btn / 2f);
-            col.setTranslationX(fromX); col.setTranslationY(fromY);
-            col.setAlpha(0f); col.setScaleX(0.4f); col.setScaleY(0.4f);
-            col.animate().translationX(0f).translationY(0f).alpha(1f).scaleX(1f).scaleY(1f)
-                    .setDuration(200).setStartDelay(i * 22)
-                    .setInterpolator(new android.view.animation.DecelerateInterpolator(1.5f)).start();
-        }
-        try { wm.addView(layer, llp); } catch (Exception e) { wheelLayer = null; }
+                    LinearLayout col = Ui.col(this);
+                    col.setGravity(Gravity.CENTER_HORIZONTAL);
+                    FrameLayout circle = new FrameLayout(this);
+                    GradientDrawable cbg = new GradientDrawable();
+                    cbg.setShape(GradientDrawable.OVAL);
+                    cbg.setColor(netOn ? Ui.orange(this) : Ui.withAlpha(Ui.surface(this), 0.97f));
+                    cbg.setStroke(Ui.dp(this, 1), accent);
+                    circle.setBackground(cbg);
+                    circle.setElevation(Ui.dp(this, 10));
+                    int ic = Ui.dp(this, Math.round(btnDp * 0.5f));
+                    circle.addView(Icon.view(this, ballQuickIcon(kind), btnDp * 0.5f, netOn ? Color.WHITE : accent),
+                            new FrameLayout.LayoutParams(ic, ic, Gravity.CENTER));
+                    col.addView(circle, new LinearLayout.LayoutParams(btn, btn));
+                    col.addView(Ui.vspace(this, 2));
+                    TextView lab = Ui.tv(this, label, 10, netOn ? accent : Ui.ink(this), Typeface.BOLD);
+                    lab.setSingleLine(true);
+                    lab.setGravity(Gravity.CENTER);
+                    col.addView(lab, new LinearLayout.LayoutParams(btn, LinearLayout.LayoutParams.WRAP_CONTENT));
+                    col.setOnClickListener(v -> {
+                        v.performHapticFeedback(android.view.HapticFeedbackConstants.VIRTUAL_KEY);
+                        dismissBallWheel();
+                        runBallQuickAction(kind);
+                    });
+                    FrameLayout.LayoutParams flp = new FrameLayout.LayoutParams(btn, FrameLayout.LayoutParams.WRAP_CONTENT);
+                    flp.leftMargin = Math.round(sx);
+                    flp.topMargin = Math.round(sy);
+                    layer.addView(col, flp);
+                    // 从球心弹出（容器坐标系内）
+                    float fromX = cxL - (sx + btn / 2f), fromY = cyL - (sy + btn / 2f);
+                    col.setTranslationX(fromX); col.setTranslationY(fromY);
+                    col.setAlpha(0f); col.setScaleX(0.4f); col.setScaleY(0.4f);
+                    col.animate().translationX(0f).translationY(0f).alpha(1f).scaleX(1f).scaleY(1f)
+                            .setDuration(200).setStartDelay(i * 22)
+                            .setInterpolator(new android.view.animation.DecelerateInterpolator(1.5f)).start();
+                }
+            } catch (Exception ignored) { }
+        });
     }
 
     private void dismissBallWheel() {
