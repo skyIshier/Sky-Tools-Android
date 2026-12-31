@@ -199,17 +199,23 @@ public final class Prefs {
         } catch (Exception ignored) {}
         // 清理已删除的旧动作（全局按键 / 打开面板 类）：老配置里可能还存着
         out.removeIf(q -> q.kind != null && (q.kind.startsWith("global:") || q.kind.startsWith("tab:") || q.kind.equals("calibrate")));
-        if (out.isEmpty()) {
-            out = defaultQuick();
-        } else {
-            // 迁移：补齐后加的默认动作（如断网丢包），老配置也能看到新浮球
-            java.util.Set<String> have = new java.util.HashSet<>();
-            for (QuickAction q : out) have.add(q.id);
-            for (QuickAction d : defaultQuick()) {
-                if (!have.contains(d.id)) out.add(d);
-            }
+        // 按功能（kind）去重：同一功能只保留第一个，避免改名后的重复项占多行
+        java.util.Set<String> seenKind = new java.util.HashSet<>();
+        List<QuickAction> dedup = new ArrayList<>();
+        for (QuickAction q : out) {
+            String k = q.kind == null ? "" : q.kind;
+            if (seenKind.add(k)) dedup.add(q);
         }
+        out = dedup;
+        if (out.isEmpty()) out = defaultQuick();
         return out;
+    }
+
+    /** 是否已有同功能（kind）的快捷动作（添加对话框去重用）。 */
+    public static boolean hasQuickKind(Context c, String kind) {
+        if (kind == null) return false;
+        for (QuickAction q : quickActions(c)) if (kind.equals(q.kind)) return true;
+        return false;
     }
 
     public static void saveQuickActions(Context c, List<QuickAction> list) {

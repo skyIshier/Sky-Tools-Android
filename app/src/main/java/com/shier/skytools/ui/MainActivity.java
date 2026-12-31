@@ -1642,20 +1642,29 @@ public class MainActivity extends Activity {
     }
     private void showAddQuickDialog() {
         final String[][] options = {
-                {"查看每日任务（直接触发）", "daily", "1"},
-                {"今日任务迷你卡", "card:tasks", "1"},
-                {"今日日历迷你卡", "card:calendar", "1"},
-                {"隐藏悬浮窗", "hideui", "1"},
+                {"每日任务", "daily", "1"},
+                {"任务卡", "card:tasks", "1"},
+                {"日历卡", "card:calendar", "1"},
+                {"隐藏界面", "hideui", "1"},
+                {"断网丢包", "net", "1"},
                 {"音乐 播放/暂停", "music:toggle", "1"},
 
         };
-        String[] labels = new String[options.length];
-        for (int i = 0; i < options.length; i++) labels[i] = options[i][0];
+        // 已添加过的功能不再列出，避免同一功能重复添加
+        final java.util.List<String[]> avail = new java.util.ArrayList<>();
+        for (String[] opt : options) if (!Prefs.hasQuickKind(this, opt[1])) avail.add(opt);
+        if (avail.isEmpty()) {
+            Toast.makeText(this, "所有快捷功能都已添加", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        String[] labels = new String[avail.size()];
+        for (int i = 0; i < avail.size(); i++) labels[i] = avail.get(i)[0];
         dialog().setTitle("添加快捷操作")
                 .setItems(labels, (d, which) -> {
+                    String[] opt = avail.get(which);
                     List<Prefs.QuickAction> list = Prefs.quickActions(this);
-                    Prefs.QuickAction qa = new Prefs.QuickAction(Prefs.newId(), options[which][0], options[which][1]);
-                    qa.floating = "1".equals(options[which][2]);
+                    Prefs.QuickAction qa = new Prefs.QuickAction(Prefs.newId(), opt[0], opt[1]);
+                    qa.floating = "1".equals(opt[2]);
                     qa.fx = 0.86f; qa.fy = 0.30f + (list.size() % 5) * 0.09f;
                     list.add(qa);
                     Prefs.saveQuickActions(this, list);

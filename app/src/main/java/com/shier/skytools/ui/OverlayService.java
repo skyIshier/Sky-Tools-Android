@@ -4625,7 +4625,7 @@ public class OverlayService extends Service {
         add.setOnClickListener(v -> showAddQuickDialog());
         qh.addView(add);
         qa.addView(qh);
-        qa.addView(Ui.tv(this, "默认全部关闭；需要哪个再打开。开启后屏幕上会出现独立小浮球：点一下直接执行（如查看每日任务、断网、隐藏界面），或弹出今日任务/日历迷你卡；可拖动，位置自动保存。", 9, Ui.ink2(this)));
+        qa.addView(Ui.tv(this, "默认全部关闭；需要哪个再打开。开启后屏幕上会出现独立小浮球：点一下直接执行（如每日任务、断网、隐藏界面），或弹出今日任务/日历迷你卡；可拖动，位置自动保存。", 9, Ui.ink2(this)));
         qa.addView(Ui.vspace(this, 4));
         qa.addView(settingRow(R.drawable.ic_spark, "快捷浮球大小", Math.round(settings.quickBallSizeDp) + " dp", this::showQuickBallSizeDialog));
         qa.addView(settingRow(R.drawable.ic_layers, "快捷浮球样式", quickBallStyleLabel(), this::showQuickBallStyleDialog));
@@ -4956,22 +4956,27 @@ public class OverlayService extends Service {
 
     private void showAddQuickDialog() {
         final String[][] options = {
-                {"查看每日任务（直接触发）", "daily", "1"},
-                {"今日任务迷你卡", "card:tasks", "1"},
-                {"今日日历迷你卡", "card:calendar", "1"},
-                {"隐藏悬浮窗", "hideui", "1"},
+                {"每日任务", "daily", "1"},
+                {"任务卡", "card:tasks", "1"},
+                {"日历卡", "card:calendar", "1"},
+                {"隐藏界面", "hideui", "1"},
+                {"断网丢包", "net", "1"},
                 {"音乐 播放/暂停", "music:toggle", "1"},
 
         };
         LinearLayout box = Ui.col(this);
+        int avail = 0;
         for (String[] opt : options) {
+            final boolean exists = Prefs.hasQuickKind(this, opt[1]);
+            if (!exists) avail++;
             LinearLayout row = Ui.row(this);
             row.setPadding(0, Ui.dp(this, 8), 0, Ui.dp(this, 8));
-            row.addView(Icon.view(this, quickIcon(opt[1]), 16, Ui.blue(this)));
+            row.addView(Icon.view(this, quickIcon(opt[1]), 16, exists ? Ui.ink2(this) : Ui.blue(this)));
             row.addView(Ui.hspace(this, 6));
-            row.addView(Ui.tv(this, opt[0], 12, Ui.ink(this)), new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1));
+            row.addView(Ui.tv(this, opt[0] + (exists ? "（已添加）" : ""), 12, exists ? Ui.ink2(this) : Ui.ink(this)), new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1));
             row.setBackground(Ui.pressable(this, Ui.round(this, android.graphics.Color.TRANSPARENT, 10), 10));
             row.setOnClickListener(v -> {
+                if (Prefs.hasQuickKind(this, opt[1])) { toast("该功能已添加"); return; }
                 dismissPrompt();
                 List<Prefs.QuickAction> list = Prefs.quickActions(this);
                 Prefs.QuickAction qa = new Prefs.QuickAction(Prefs.newId(), opt[0], opt[1]);
@@ -4989,6 +4994,7 @@ public class OverlayService extends Service {
             div.setBackgroundColor(Ui.withAlpha(Ui.divider(this), 0.7f));
             box.addView(div, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, Ui.dp(this, 1)));
         }
+        if (avail == 0) box.addView(Ui.tv(this, "所有快捷功能都已添加", 11, Ui.ink2(this)));
         showPrompt("添加快捷浮球", box, null, "关闭", null);
     }
 
