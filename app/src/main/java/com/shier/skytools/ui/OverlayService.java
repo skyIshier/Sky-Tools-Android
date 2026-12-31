@@ -201,7 +201,7 @@ public class OverlayService extends Service {
     private WindowManager.LayoutParams miniCardParams;
     // main-ball long-press wheel + height result mini window (1.31.17)
     private View wheelBackdrop = null;
-    private View wheelLayer = null;
+    private final java.util.List<View> wheelBtnViews = new java.util.ArrayList<>();
     private View heightMini = null;
     private WindowManager.LayoutParams heightMiniParams;
     private boolean qrToMini = false;
@@ -4330,24 +4330,16 @@ public class OverlayService extends Service {
 
         final int bs = Ui.dp(this, settings.ballSizeDp);
         final int rb = bs / 2;
-        // 球心：实测屏幕坐标
-        float cxTmp, cyTmp;
-        try {
-            int[] loc = new int[2];
-            ballView.getLocationOnScreen(loc);
-            cxTmp = loc[0] + ballView.getWidth() / 2f;
-            cyTmp = loc[1] + ballView.getHeight() / 2f;
-        } catch (Exception e) {
-            cxTmp = ballParams.x + rb;
-            cyTmp = ballParams.y + rb;
-        }
-        final float cx = cxTmp, cy = cyTmp;
+        // 锚点 = 球窗口坐标（球自己的渲染坐标系——拖动/保存都证明它是对的）。
+        // 不再用 getLocationOnScreen 跨窗口实测：两个窗口的坐标系天然可能差几像素，
+        // 那正是「按钮整体偏右下」的根源。按钮作为独立窗口用同一坐标系放置，绝对同心。
+        final float cx = ballParams.x + bs / 2f;
+        final float cy = ballParams.y + bs / 2f;
         final int btnDp = 48;
         final int btn = Ui.dp(this, btnDp);
-        final int colH = btn;   // 无文字标签：整列就是圆
-        // 按钮位置（屏幕坐标）
-        final float[] pos = wheelPositions(cx, cy, rb, btn, colH, n);
+        final float[] pos = wheelPositions(cx, cy, rb, btn, btn, n);
 
+        // 背板：全屏暗化，点空白处关闭（纯暗化，位置无关）
         wheelBackdrop = new View(this);
         wheelBackdrop.setBackgroundColor(0x30000000);
         WindowManager.LayoutParams blp = baseParams(WindowManager.LayoutParams.MATCH_PARENT,
@@ -4360,107 +4352,53 @@ public class OverlayService extends Service {
         wheelBackdrop.setAlpha(0f);
         wheelBackdrop.animate().alpha(1f).setDuration(130).start();
 
-        final FrameLayout layer = new FrameLayout(this);
-        wheelLayer = layer;
-        WindowManager.LayoutParams llp = baseParams(WindowManager.LayoutParams.MATCH_PARENT,
-                WindowManager.LayoutParams.MATCH_PARENT, false);
-        llp.flags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
-                | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN;
-        llp.x = 0; llp.y = 0;
-        layer.setOnTouchListener((v, e) -> { dismissBallWheel(); return true; });
-        try { wm.addView(layer, llp); } catch (Exception e) { wheelLayer = null; return; }
+        // 每个按钮 = 独立窗口（gravity TOP|START + IN_SCREEN + 窗口 x/y，
+        // 与球完全相同的定位机制 → 与球绝对同心）
+        for (int i = 0; i < n; i++) {
+            final String kind = kinds.get(i);
+            float bx = pos[i * 2], by = pos[i * 2 + 1];
 
-        // 再校准：窗口被系统重新摆位（首次布局后常见）时，重测原点并重放按钮位置
-        final java.util.List<View> cols = new java.util.ArrayList<>(n);
-        final Runnable place = () -> {
-            try {
-                if (wheelLayer != layer) return;
-                int[] lloc = new int[2];
-                layer.getLocationOnScreen(lloc);
-                final float ox = lloc[0], oy = lloc[1];
-                for (int i = 0; i < cols.size(); i++) {
-                    View c = cols.get(i);
-                    if (c == null) continue;
-                    int nx = Math.round(pos[i * 2] - ox), ny = Math.round(pos[i * 2 + 1] - oy);
-                    FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) c.getLayoutParams();
-                    if (lp.leftMargin != nx || lp.topMargin != ny) {
-                        lp.leftMargin = nx; lp.topMargin = ny;
-                        c.setLayoutParams(lp);
-                    }
-                }
-            } catch (Exception ignored) { }
-        };
+            int accent = Ui.blue(this);
+            boolean netOn = "net".equals(kind) && NetBlackhole.running;
+            if (netOn) accent = Ui.orange(this);
 
-        layer.getViewTreeObserver().addOnGlobalLayoutListener(
-                new android.view.ViewTreeObserver.OnGlobalLayoutListener() {
-            boolean built = false;
-            @Override public void onGlobalLayout() {
-                if (wheelLayer != layer) {
-                    try { layer.getViewTreeObserver().removeOnGlobalLayoutListener(this); } catch (Exception ignored) {}
-                    return;
-                }
-                if (!built) {
-                    built = true;   // 首次：建按钮（图标圆，无标签、无阴影）
-                    try {
-                        int[] lloc = new int[2];
-                        layer.getLocationOnScreen(lloc);
-                        final float ox = lloc[0], oy = lloc[1];
-                        final float cxL = cx - ox, cyL = cy - oy;   // 球心（容器坐标）
-                        for (int i = 0; i < n; i++) {
-                            final String kind = kinds.get(i);
-                            final float sx = pos[i * 2] - ox, sy = pos[i * 2 + 1] - oy;   // 按钮（容器坐标）
+            LinearLayout col = Ui.col(this);
+            col.setGravity(Gravity.CENTER);
+            FrameLayout circle = new FrameLayout(this);
+            GradientDrawable cbg = new GradientDrawable();
+            cbg.setShape(GradientDrawable.OVAL);
+            cbg.setColor(netOn ? Ui.orange(this) : Ui.withAlpha(Ui.surface(this), 0.97f));
+            cbg.setStroke(Ui.dp(this, 1), accent);
+            circle.setBackground(cbg);
+            int ic = Ui.dp(this, Math.round(btnDp * 0.5f));
+            circle.addView(Icon.view(this, ballQuickIcon(kind), btnDp * 0.5f, netOn ? Color.WHITE : accent),
+                    new FrameLayout.LayoutParams(ic, ic, Gravity.CENTER));
+            col.addView(circle, new LinearLayout.LayoutParams(btn, btn));
+            col.setOnClickListener(v -> {
+                v.performHapticFeedback(android.view.HapticFeedbackConstants.VIRTUAL_KEY);
+                dismissBallWheel();
+                runBallQuickAction(kind);
+            });
 
-                            int accent = Ui.blue(OverlayService.this);
-                            boolean netOn = "net".equals(kind) && NetBlackhole.running;
-                            if (netOn) accent = Ui.orange(OverlayService.this);
-
-                            LinearLayout col = Ui.col(OverlayService.this);
-                            col.setGravity(Gravity.CENTER);
-                            FrameLayout circle = new FrameLayout(OverlayService.this);
-                            GradientDrawable cbg = new GradientDrawable();
-                            cbg.setShape(GradientDrawable.OVAL);
-                            cbg.setColor(netOn ? Ui.orange(OverlayService.this)
-                                    : Ui.withAlpha(Ui.surface(OverlayService.this), 0.97f));
-                            cbg.setStroke(Ui.dp(OverlayService.this, 1), accent);
-                            circle.setBackground(cbg);   // 不加 elevation：阴影永远偏向右下，会误导视觉
-                            int ic = Ui.dp(OverlayService.this, Math.round(btnDp * 0.5f));
-                            circle.addView(Icon.view(OverlayService.this, ballQuickIcon(kind),
-                                            btnDp * 0.5f, netOn ? Color.WHITE : accent),
-                                    new FrameLayout.LayoutParams(ic, ic, Gravity.CENTER));
-                            col.addView(circle, new LinearLayout.LayoutParams(btn, btn));
-                            col.setOnClickListener(v -> {
-                                v.performHapticFeedback(android.view.HapticFeedbackConstants.VIRTUAL_KEY);
-                                dismissBallWheel();
-                                runBallQuickAction(kind);
-                            });
-                            FrameLayout.LayoutParams flp = new FrameLayout.LayoutParams(btn, btn);
-                            flp.leftMargin = Math.round(sx);
-                            flp.topMargin = Math.round(sy);
-                            layer.addView(col, flp);
-                            cols.add(col);
-                            // 从球心弹出（容器坐标系内）
-                            float fromX = cxL - (sx + btn / 2f), fromY = cyL - (sy + btn / 2f);
-                            col.setTranslationX(fromX); col.setTranslationY(fromY);
-                            col.setAlpha(0f); col.setScaleX(0.4f); col.setScaleY(0.4f);
-                            col.animate().translationX(0f).translationY(0f).alpha(1f).scaleX(1f).scaleY(1f)
-                                    .setDuration(200).setStartDelay(i * 22)
-                                    .setInterpolator(new android.view.animation.DecelerateInterpolator(1.5f)).start();
-                        }
-                    } catch (Exception ignored) { }
-                } else {
-                    place.run();   // 窗口重新摆位 → 重测原点重放位置
-                }
-            }
-        });
-        // 兜底：窗口挪位可能不触发 layout，定时再校准
-        handler.postDelayed(place, 100);
-        handler.postDelayed(place, 250);
-        handler.postDelayed(place, 500);
+            WindowManager.LayoutParams lp = baseParams(btn, btn, false);
+            lp.x = Math.round(bx);
+            lp.y = Math.round(by);
+            try { wm.addView(col, lp); } catch (Exception e) { continue; }
+            wheelBtnViews.add(col);
+            // 从球心弹出（本按钮自己的平移动画，不影响窗口位置）
+            float fromX = cx - (bx + btn / 2f), fromY = cy - (by + btn / 2f);
+            col.setTranslationX(fromX); col.setTranslationY(fromY);
+            col.setAlpha(0f); col.setScaleX(0.4f); col.setScaleY(0.4f);
+            col.animate().translationX(0f).translationY(0f).alpha(1f).scaleX(1f).scaleY(1f)
+                    .setDuration(200).setStartDelay(i * 22)
+                    .setInterpolator(new android.view.animation.DecelerateInterpolator(1.5f)).start();
+        }
     }
 
     private void dismissBallWheel() {
         if (wheelBackdrop != null) { try { wm.removeView(wheelBackdrop); } catch (Exception ignored) {} wheelBackdrop = null; }
-        if (wheelLayer != null) { try { wm.removeView(wheelLayer); } catch (Exception ignored) {} wheelLayer = null; }
+        for (View v : wheelBtnViews) { try { wm.removeView(v); } catch (Exception ignored) {} }
+        wheelBtnViews.clear();
     }
 
     private void runBallQuickAction(String kind) {
