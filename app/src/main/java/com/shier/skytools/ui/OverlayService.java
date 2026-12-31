@@ -4307,11 +4307,14 @@ public class OverlayService extends Service {
             minX = Math.min(minX, pos[i * 2]); minY = Math.min(minY, pos[i * 2 + 1]);
             maxX = Math.max(maxX, pos[i * 2] + btn); maxY = Math.max(maxY, pos[i * 2 + 1] + btn);
         }
+        // 三段式：超左推右、超右推左、都不超不动；组比可用空间大时贴上/贴左
         float dx = 0, dy = 0;
-        if (maxX > ow - mx) dx = (ow - mx) - maxX;
-        if (minX + dx < mx) dx += mx - (minX + dx);
-        if (maxY > oh - mb) dy = (oh - mb) - maxY;
-        if (minY + dy < mt) dy += mt - (minY + dy);
+        if (maxX - minX > ow - 2 * mx) dx = mx - minX;                 // 整组宽于屏：贴左
+        else if (minX < mx) dx = mx - minX;                             // 超左：右移
+        else if (maxX > ow - mx) dx = (ow - mx) - maxX;                 // 超右：左移
+        if (maxY - minY > oh - mt - mb) dy = mt - minY;                // 整组高于屏：贴上
+        else if (minY < mt) dy = mt - minY;                             // 超上：下移
+        else if (maxY > oh - mb) dy = (oh - mb) - maxY;                 // 超下：上移
         for (int i = 0; i < n; i++) { pos[i * 2] += dx; pos[i * 2 + 1] += dy; }
         return pos;
     }
@@ -4341,7 +4344,7 @@ public class OverlayService extends Service {
         final float cx = cxTmp, cy = cyTmp;
         final int btnDp = 48;
         final int btn = Ui.dp(this, btnDp);
-        final int colH = btn + Ui.dp(this, 2) + Ui.dp(this, 16);
+        final int colH = btn;   // 无文字标签：整列就是圆
         // 按钮位置（屏幕坐标）
         final float[] pos = wheelPositions(cx, cy, rb, btn, colH, n);
 
@@ -4387,10 +4390,9 @@ public class OverlayService extends Service {
                     final String kind = kinds.get(i);
                     final float sx = pos[i * 2] - ox, sy = pos[i * 2 + 1] - oy;   // 按钮（容器坐标）
 
-                    String label = ballQuickLabel(kind);
                     int accent = Ui.blue(OverlayService.this);
                     boolean netOn = "net".equals(kind) && NetBlackhole.running;
-                    if (netOn) { label = "恢复联网"; accent = Ui.orange(OverlayService.this); }
+                    if (netOn) accent = Ui.orange(OverlayService.this);
 
                     LinearLayout col = Ui.col(OverlayService.this);
                     col.setGravity(Gravity.CENTER_HORIZONTAL);
@@ -4404,12 +4406,7 @@ public class OverlayService extends Service {
                     int ic = Ui.dp(OverlayService.this, Math.round(btnDp * 0.5f));
                     circle.addView(Icon.view(OverlayService.this, ballQuickIcon(kind), btnDp * 0.5f, netOn ? Color.WHITE : accent),
                             new FrameLayout.LayoutParams(ic, ic, Gravity.CENTER));
-                    col.addView(circle, new LinearLayout.LayoutParams(btn, btn));
-                    col.addView(Ui.vspace(OverlayService.this, 2));
-                    TextView lab = Ui.tv(OverlayService.this, label, 10, netOn ? accent : Ui.ink(OverlayService.this), Typeface.BOLD);
-                    lab.setSingleLine(true);
-                    lab.setGravity(Gravity.CENTER);
-                    col.addView(lab, new LinearLayout.LayoutParams(btn, LinearLayout.LayoutParams.WRAP_CONTENT));
+                                        col.addView(circle, new LinearLayout.LayoutParams(btn, btn));
                     col.setOnClickListener(v -> {
                         v.performHapticFeedback(android.view.HapticFeedbackConstants.VIRTUAL_KEY);
                         dismissBallWheel();
