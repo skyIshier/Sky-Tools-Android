@@ -4232,7 +4232,10 @@ public class OverlayService extends Service {
         int mx = Ui.dp(this, 8), mt = Ui.dp(this, 10);
         int labelTail = colH - btn + Ui.dp(this, 6);   // 标签 + 余量
         int mb = labelTail;                            // 底部预留（防标签被裁）
-        int gap = Ui.dp(this, 10);
+        int gap = Ui.dp(this, 14);
+        // 视觉补偿：文字标签挂在圆下方，圆+标签的视觉重心比圆心低半个标签高——
+        // 整组上移这个量，肉眼看上去按钮组正好围着球（不再整体偏下）。
+        final float upShift = (colH - btn) / 2f;
         float[] pos = new float[n * 2];
         // 球边缘到屏幕边的空隙
         float dl = cx - rb, dr = ow - cx - rb, dt = cy - rb, db = oh - cy - rb;
@@ -4250,6 +4253,7 @@ public class OverlayService extends Service {
                 }
                 pos[i * 2] = x; pos[i * 2 + 1] = y;
             }
+            for (int i = 0; i < n; i++) pos[i * 2 + 1] -= upShift;
             return clampCircles(pos, n, btn, ow, oh, mx, mt, mb);
         }
         // 靠边/靠角：朝屏幕中心方向排一条直线
@@ -4275,6 +4279,7 @@ public class OverlayService extends Service {
             float x0 = Math.max(mx, Math.min(cx - btn / 2f, ow - mx - btn));
             for (int i = 0; i < n; i++) { pos[i * 2] = x0; pos[i * 2 + 1] = y0 + i * (btn + gap); }
         }
+        for (int i = 0; i < n; i++) pos[i * 2 + 1] -= upShift;
         return clampCircles(pos, n, btn, ow, oh, mx, mt, mb);
     }
 
@@ -4304,8 +4309,17 @@ public class OverlayService extends Service {
 
         int bs = Ui.dp(this, settings.ballSizeDp);
         int rb = bs / 2;
-        float cx = ballParams.x + rb;
-        float cy = ballParams.y + rb;
+        // 球心用实际屏幕坐标（消除任何窗口坐标系差异），失败再回退到窗口参数推算
+        float cx, cy;
+        try {
+            int[] loc = new int[2];
+            ballView.getLocationOnScreen(loc);
+            cx = loc[0] + ballView.getWidth() / 2f;
+            cy = loc[1] + ballView.getHeight() / 2f;
+        } catch (Exception e) {
+            cx = ballParams.x + rb;
+            cy = ballParams.y + rb;
+        }
         int btnDp = 48;
         int btn = Ui.dp(this, btnDp);
         int colH = btn + Ui.dp(this, 2) + Ui.dp(this, 16);
