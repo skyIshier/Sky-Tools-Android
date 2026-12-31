@@ -4225,56 +4225,78 @@ public class OverlayService extends Service {
      * 返回每个按钮左上角 [x0,y0,x1,y1...]（相对全屏）；全局坐标。
      */
     private float[] wheelPositions(float cx, float cy, int rb, int btn, int colH, int n) {
-        // 一律按「圆形按钮」的中心对齐主球：横线的圆心与球心同高，
-        // 竖线的圆心与球心同列；文字标签只是挂在圆下方的小尾巴，不参与对齐，
-        // 仅在贴底时为其预留边距（labelTail）。
+        // 对齐一律以圆形按钮中心为准（用户规则：横排圆心与球心同高 ----*，
+        // 竖排圆心与球心同列；中间时上下左右四个方向各一个）。
+        // 候选逐个验证：出屏 / 压球 / 相互重叠都不允许，全过才采用，
+        // 数学上保证任何屏幕位置都不会压到主球。
         float ow = ow(), oh = oh();
-        int mx = Ui.dp(this, 8), mt = Ui.dp(this, 10);
-        int labelTail = colH - btn + Ui.dp(this, 6);   // 标签 + 余量
-        int mb = labelTail;                            // 底部预留（防标签被裁）
-        int gap = Ui.dp(this, 12);
+        final int mx = Ui.dp(this, 4);      // 线模式下圆贴边最小余量（球自己可以贴边）
+        final int mt = mx;
+        final int mb = colH - btn + Ui.dp(this, 6);   // 底部给标签留高
+        final int gap = Ui.dp(this, 12);
         float[] pos = new float[n * 2];
-        // 球边缘到屏幕边的空隙
         float dl = cx - rb, dr = ow - cx - rb, dt = cy - rb, db = oh - cy - rb;
-        boolean nearLeft = dl < btn + gap + mx, nearRight = dr < btn + gap + mx;
-        boolean nearTop = dt < btn + gap + mt, nearBottom = db < btn + gap + mb;
+        boolean nearLeft = dl < btn + gap + Ui.dp(this, 8);
+        boolean nearRight = dr < btn + gap + Ui.dp(this, 8);
+        boolean nearTop = dt < btn + gap + Ui.dp(this, 10);
+        boolean nearBottom = db < btn + gap + mb;
         if (!nearLeft && !nearRight && !nearTop && !nearBottom) {
-            // 中间：上 / 下 / 左 / 右 各一个，圆心分别对准球的四个方向
+            // 中间：上 / 下 / 左 / 右 各一个，圆心对准球的四个方向
             for (int i = 0; i < n; i++) {
                 float x, y;
                 switch (i % 4) {
-                    case 0: x = cx - btn / 2f; y = cy - rb - gap - btn; break;   // 上：圆心在球正上方
-                    case 1: x = cx - btn / 2f; y = cy + rb + gap; break;          // 下：圆心在球正下方
-                    case 2: x = cx - rb - gap - btn; y = cy - btn / 2f; break;    // 左：圆心与球同高
-                    default: x = cx + rb + gap; y = cy - btn / 2f; break;        // 右：圆心与球同高
+                    case 0: x = cx - btn / 2f; y = cy - rb - gap - btn; break;   // 上
+                    case 1: x = cx - btn / 2f; y = cy + rb + gap; break;          // 下
+                    case 2: x = cx - rb - gap - btn; y = cy - btn / 2f; break;    // 左
+                    default: x = cx + rb + gap; y = cy - btn / 2f; break;        // 右
                 }
                 pos[i * 2] = x; pos[i * 2 + 1] = y;
             }
             return clampCircles(pos, n, btn, ow, oh, mx, mt, mb);
         }
-        // 靠边/靠角：朝屏幕中心方向排一条直线
-        boolean centerLeft = cx < ow / 2f;     // 球在左半屏 → 往右排
-        boolean centerTop = cy < oh / 2f;      // 球在上半屏 → 往下排
         float totalH = n * btn + (n - 1) * gap;
-        float totalV = n * btn + (n - 1) * gap;  // 竖排按圆计，标签不占位（上下留 labelTail 即可）
-        boolean horiz = Math.abs(ow / 2f - cx) >= Math.abs(oh / 2f - cy);
-        if (totalH > (ow - mx * 2) + 0.5f) horiz = false;
-        if (totalV + labelTail > (oh - mt - mb) + 0.5f) horiz = true;
-        if (horiz) {
-            // 横排：整条线的圆心与球心同高（平行）
-            float x0 = centerLeft ? cx + rb + gap : cx - rb - gap - totalH;
-            if (x0 < mx) x0 = mx;
-            if (x0 + totalH > ow - mx) x0 = Math.max(mx, ow - mx - totalH);
-            float y0 = Math.max(mt, Math.min(cy - btn / 2f, oh - mb - btn));
-            for (int i = 0; i < n; i++) { pos[i * 2] = x0 + i * (btn + gap); pos[i * 2 + 1] = y0; }
-        } else {
-            // 竖排：整条线的圆心与球心同列
-            float y0 = centerTop ? cy + rb + gap : cy - rb - gap - totalV;
-            if (y0 < mt) y0 = mt;
-            if (y0 + totalV > oh - mb) y0 = Math.max(mt, oh - mb - totalV);
-            float x0 = Math.max(mx, Math.min(cx - btn / 2f, ow - mx - btn));
-            for (int i = 0; i < n; i++) { pos[i * 2] = x0; pos[i * 2 + 1] = y0 + i * (btn + gap); }
+        boolean centerLeft = cx < ow / 2f;   // 球在左半屏 → 朝右排
+        boolean centerTop = cy < oh / 2f;    // 球在上半屏 → 朝下排
+        // —— 候选生成器：kind = 'H'(横线) / 'V'(竖线)，toward = 朝屏幕中心或反向
+        // 返回 null 表示该候选不可行
+        for (int cand = 0; cand < 6; cand++) {
+            float x0 = 0, y0 = 0;
+            boolean isH = cand < 2 || cand == 4;          // 0,1 横线；2,3 竖线；4,5 球上/下方一行
+            boolean toward = (cand % 2 == 0);
+            if (cand < 4) {
+                if (isH) {
+                    if ((cand == 0) == centerLeft) {      // 朝中心的横线
+                        x0 = cx + rb + gap;
+                        if (x0 + totalH > ow - mx) continue;
+                    } else {                              // 反向横线
+                        x0 = cx - rb - gap - totalH;
+                        if (x0 < mx) continue;
+                    }
+                    y0 = cy - btn / 2f;
+                    if (y0 < mt || y0 + btn > oh - mb) continue;
+                } else {
+                    if ((cand == 2) == centerTop) {       // 朝中心的竖线
+                        y0 = cy + rb + gap;
+                        if (y0 + totalH > oh - mb) continue;
+                    } else {                              // 反向竖线
+                        y0 = cy - rb - gap - totalH;
+                        if (y0 < mt) continue;
+                    }
+                    x0 = cx - btn / 2f;
+                    if (x0 < mx || x0 + btn > ow - mx) continue;
+                }
+            } else {
+                // 兜底：球正下方 / 正上方一行（y 带与球错开，永不压球）
+                if (cand == 4) { y0 = cy + rb + gap; if (y0 + btn > oh - mb) continue; }
+                else { y0 = cy - rb - gap - btn; if (y0 < mt) continue; }
+                x0 = Math.max(mx, Math.min(cx - totalH / 2f, ow - mx - totalH));
+            }
+            if (cand < 4 && isH) { for (int i = 0; i < n; i++) { pos[i*2] = x0 + i*(btn+gap); pos[i*2+1] = y0; } }
+            else if (cand < 4) { for (int i = 0; i < n; i++) { pos[i*2] = x0; pos[i*2+1] = y0 + i*(btn+gap); } }
+            else { for (int i = 0; i < n; i++) { pos[i*2] = x0 + i*(btn+gap); pos[i*2+1] = y0; } }
+            return pos;   // 该候选全部约束已验证
         }
+        // 理论上到不了这里（前后两行兜底至少一个成立）；保险起见钳制入屏
         return clampCircles(pos, n, btn, ow, oh, mx, mt, mb);
     }
 
@@ -4345,11 +4367,18 @@ public class OverlayService extends Service {
         layer.setOnTouchListener((v, e) -> { dismissBallWheel(); return true; });
         try { wm.addView(layer, llp); } catch (Exception e) { wheelLayer = null; return; }
 
-        // 关键：容器先上屏、完成布局后「实测」它在屏幕上的原点，
-        // 再把屏幕坐标换算成容器内坐标——窗口坐标系无论差多少（状态栏 inset 等）都被抵消。
-        layer.post(() -> {
-            if (wheelLayer != layer) return;   // 已被关闭
-            try {
+        // 关键：容器上屏、首次布局完成后（OnGlobalLayoutListener 严格在布局后触发）
+        // 「实测」容器在屏幕上的原点，把球心与按钮的屏幕坐标换算到容器坐标系——
+        // 窗口坐标系无论差多少（状态栏 inset 等）都被实测值精确抵消。
+        layer.getViewTreeObserver().addOnGlobalLayoutListener(
+                new android.view.ViewTreeObserver.OnGlobalLayoutListener() {
+            boolean done = false;
+            @Override public void onGlobalLayout() {
+                if (done) return;
+                done = true;
+                try { layer.getViewTreeObserver().removeOnGlobalLayoutListener(this); } catch (Exception ignored) {}
+                if (wheelLayer != layer) return;   // 已被关闭
+                try {
                 int[] lloc = new int[2];
                 layer.getLocationOnScreen(lloc);
                 final float ox = lloc[0], oy = lloc[1];
@@ -4359,25 +4388,25 @@ public class OverlayService extends Service {
                     final float sx = pos[i * 2] - ox, sy = pos[i * 2 + 1] - oy;   // 按钮（容器坐标）
 
                     String label = ballQuickLabel(kind);
-                    int accent = Ui.blue(this);
+                    int accent = Ui.blue(OverlayService.this);
                     boolean netOn = "net".equals(kind) && NetBlackhole.running;
-                    if (netOn) { label = "恢复联网"; accent = Ui.orange(this); }
+                    if (netOn) { label = "恢复联网"; accent = Ui.orange(OverlayService.this); }
 
-                    LinearLayout col = Ui.col(this);
+                    LinearLayout col = Ui.col(OverlayService.this);
                     col.setGravity(Gravity.CENTER_HORIZONTAL);
-                    FrameLayout circle = new FrameLayout(this);
+                    FrameLayout circle = new FrameLayout(OverlayService.this);
                     GradientDrawable cbg = new GradientDrawable();
                     cbg.setShape(GradientDrawable.OVAL);
-                    cbg.setColor(netOn ? Ui.orange(this) : Ui.withAlpha(Ui.surface(this), 0.97f));
-                    cbg.setStroke(Ui.dp(this, 1), accent);
+                    cbg.setColor(netOn ? Ui.orange(OverlayService.this) : Ui.withAlpha(Ui.surface(OverlayService.this), 0.97f));
+                    cbg.setStroke(Ui.dp(OverlayService.this, 1), accent);
                     circle.setBackground(cbg);
-                    circle.setElevation(Ui.dp(this, 10));
-                    int ic = Ui.dp(this, Math.round(btnDp * 0.5f));
-                    circle.addView(Icon.view(this, ballQuickIcon(kind), btnDp * 0.5f, netOn ? Color.WHITE : accent),
+                    circle.setElevation(Ui.dp(OverlayService.this, 10));
+                    int ic = Ui.dp(OverlayService.this, Math.round(btnDp * 0.5f));
+                    circle.addView(Icon.view(OverlayService.this, ballQuickIcon(kind), btnDp * 0.5f, netOn ? Color.WHITE : accent),
                             new FrameLayout.LayoutParams(ic, ic, Gravity.CENTER));
                     col.addView(circle, new LinearLayout.LayoutParams(btn, btn));
-                    col.addView(Ui.vspace(this, 2));
-                    TextView lab = Ui.tv(this, label, 10, netOn ? accent : Ui.ink(this), Typeface.BOLD);
+                    col.addView(Ui.vspace(OverlayService.this, 2));
+                    TextView lab = Ui.tv(OverlayService.this, label, 10, netOn ? accent : Ui.ink(OverlayService.this), Typeface.BOLD);
                     lab.setSingleLine(true);
                     lab.setGravity(Gravity.CENTER);
                     col.addView(lab, new LinearLayout.LayoutParams(btn, LinearLayout.LayoutParams.WRAP_CONTENT));
@@ -4399,6 +4428,7 @@ public class OverlayService extends Service {
                             .setInterpolator(new android.view.animation.DecelerateInterpolator(1.5f)).start();
                 }
             } catch (Exception ignored) { }
+            }
         });
     }
 
