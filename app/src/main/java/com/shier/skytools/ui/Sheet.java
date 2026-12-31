@@ -180,6 +180,7 @@ public final class Sheet {
                     sc.setLayoutParams(new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT,
                             Math.max(Ui.dp(a, 120), contentH)));
                     sc.setVerticalScrollBarEnabled(true);
+                    card.addView(sc);
                 }
                 if (!TextUtils.isEmpty(positiveText) || !TextUtils.isEmpty(neutralText)) {
                     card.addView(hairline(a));

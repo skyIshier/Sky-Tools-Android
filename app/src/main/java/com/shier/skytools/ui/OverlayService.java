@@ -61,7 +61,7 @@ import com.shier.skytools.R;
  *  - home: China clock (to the second), one-tap daily-task action, 4 tasks, quick action buttons
  *  - calendar: month grid with clear event icons + live event countdowns (to the second)
  *  - tasks / notes / wings / height (screen capture or paste + 4 guide images)
- *  - settings: permissions, appearance (theme/accent/opacity/bg image/ball icon), geometry, calibration
+ *  - settings: permissions, appearance (theme/accent/opacity/bg image/ball icon), geometry
  * Panel can be dragged (title area) and resized (bottom-right grip). Geometry is persisted.
  */
 public class OverlayService extends Service {
@@ -173,11 +173,9 @@ public class OverlayService extends Service {
     private String heightStatusText = "识别屏幕二维码，或手动粘贴二维码内容。";
     private HeightDecoder.Result heightResult = null;
     private boolean heightScanning = false;
-    private View promptLayer, backdrop, calibrateLayer;
+    private View promptLayer, backdrop;
     private boolean promptOpen = false;
-    private boolean calibrating = false;
-    private float calX, calY;
-    private BroadcastReceiver refreshReceiver, toastReceiver;
+    private BroadcastReceiver refreshReceiver;
     private int lastOrientation = -1;
     private boolean rebuildPending = false;
     private String lastQuickSig = null;
@@ -254,7 +252,6 @@ public class OverlayService extends Service {
                     return;
                 }
                 handler.post(() -> {
-                    if (calibrating) return;
                     settings = Prefs.settings(OverlayService.this);
                     applyKeepAwakeToWindows();
                     syncQuickBalls();
@@ -266,25 +263,16 @@ public class OverlayService extends Service {
                 });
             }
         };
-        toastReceiver = new BroadcastReceiver() {
-            @Override public void onReceive(Context context, Intent intent) {
-                String msg = intent.getStringExtra("msg");
-                if (msg != null) toast(msg);
-            }
-        };
         try {
             IntentFilter f = new IntentFilter("com.shier.skytools.REFRESH");
             f.addAction("com.shier.skytools.OVERLAY_REFRESH");
             f.addAction("com.shier.skytools.HIDE_OVERLAY");
             f.addAction("com.shier.skytools.SHOW_OVERLAY");
             f.addAction(com.shier.skytools.core.NetBlackhole.ACTION_STATE);
-            IntentFilter tf = new IntentFilter(SkyAccessibilityService.ACTION_TOAST);
             if (Build.VERSION.SDK_INT >= 33) {
                 registerReceiver(refreshReceiver, f, Context.RECEIVER_NOT_EXPORTED);
-                registerReceiver(toastReceiver, tf, Context.RECEIVER_NOT_EXPORTED);
             } else {
                 registerReceiver(refreshReceiver, f);
-                registerReceiver(toastReceiver, tf);
             }
         } catch (Exception ignored) {}
         showBall();
@@ -307,12 +295,7 @@ public class OverlayService extends Service {
             handler.postDelayed(() -> { if (!expanded) expand(); openTab(t2); }, 250);
         }
         if (ballView == null && panelView == null) showBall();
-        if (intent != null && intent.getBooleanExtra("calibrate", false)) {
-            handler.postDelayed(() -> {
-                if (!expanded) expand();
-                handler.postDelayed(this::startCalibration, 300);
-            }, 150);
-        } else if (intent != null && intent.getBooleanExtra("open_settings", false)) {
+        if (intent != null && intent.getBooleanExtra("open_settings", false)) {
             handler.postDelayed(() -> {
                 if (expanded) openTab("settings");
                 else { expand(); handler.postDelayed(() -> openTab("settings"), 200); }
@@ -327,7 +310,7 @@ public class OverlayService extends Service {
         hideMusicLyricWindow();
         hideLyricUnlockChip();
         try { musicIo.shutdownNow(); } catch (Throwable ignored) { }
-        stopTick(); dismissPrompt(); removeCalibration();
+        stopTick(); dismissPrompt();
         dismissMiniCard();
         dismissBallWheel();
         dismissHeightMini();
@@ -335,7 +318,6 @@ public class OverlayService extends Service {
         hideQuickBalls();
         try { rikka.shizuku.Shizuku.removeRequestPermissionResultListener(shizukuPermListener); } catch (Throwable ignored) {}
         if (refreshReceiver != null) try { unregisterReceiver(refreshReceiver); } catch (Exception ignored) {}
-        if (toastReceiver != null) try { unregisterReceiver(toastReceiver); } catch (Exception ignored) {}
         if (ballView != null) try { wm.removeView(ballView); } catch (Exception ignored) {}
         if (panelView != null) try { wm.removeView(panelView); } catch (Exception ignored) {}
         ballView = null; panelView = null; isRunning = false; instance = null;
@@ -704,7 +686,7 @@ public class OverlayService extends Service {
     private void collapse() {
         if (!expanded) return;
         hideImeAndDropFocus();
-        stopTick(); dismissPrompt(); removeCalibration();
+        stopTick(); dismissPrompt();
         View old = panelView;
         panelView = null;
         expanded = false;
@@ -720,8 +702,8 @@ public class OverlayService extends Service {
 
     private void scheduleAutoCollapse() {
         if (autoCollapseRunnable != null) handler.removeCallbacks(autoCollapseRunnable);
-        if (!settings.autoCollapse || promptOpen || calibrating) return;
-        autoCollapseRunnable = () -> { if (!promptOpen && !calibrating) collapse(); };
+        if (!settings.autoCollapse || promptOpen) return;
+        autoCollapseRunnable = () -> { if (!promptOpen) collapse(); };
         handler.postDelayed(autoCollapseRunnable, Math.max(5, settings.autoCollapseSec) * 1000L);
     }
     private void resetAutoCollapse() { if (expanded) scheduleAutoCollapse(); }
@@ -1202,7 +1184,7 @@ public class OverlayService extends Service {
             lastTaskDay = dayKey;
             if ("tasks".equals(tab) || "home".equals(tab)) refreshContent();
         }
-        if ("calendar".equals(tab) && !promptOpen && !calibrating
+        if ("calendar".equals(tab) && !promptOpen
                 && (!SkyData.dateKey(now).equals(eventsDayKey)
                     || (eventsNextBoundary != Long.MAX_VALUE && nowMs >= eventsNextBoundary))) {
             refreshContent(); // event state flip: recompute status/desc/countdown
@@ -1348,17 +1330,8 @@ public class OverlayService extends Service {
         if (kind.equals("net")) return R.drawable.ic_netoff;
         if (kind.equals("card:tasks")) return R.drawable.ic_tasks;
         if (kind.equals("card:calendar")) return R.drawable.ic_calendar;
-        if (kind.startsWith("tab:")) {
-            String t = kind.substring(4);
-            if (t.equals("calendar")) return R.drawable.ic_calendar;
-            if (t.equals("tasks")) return R.drawable.ic_tasks;
-            if (t.equals("notes")) return R.drawable.ic_note;
-            if (t.equals("wings")) return R.drawable.ic_wings;
-            if (t.equals("height")) return R.drawable.ic_height;
-            if (t.equals("settings")) return R.drawable.ic_settings;
-        }
-        if (kind.startsWith("global:")) return R.drawable.ic_layers;
-        if (kind.startsWith("calibrate")) return R.drawable.ic_height;
+        if (kind.equals("hideui")) return R.drawable.ic_close;
+        if (kind.equals("music:toggle")) return R.drawable.ic_music;
         return R.drawable.ic_spark;
     }
 
@@ -1366,84 +1339,6 @@ public class OverlayService extends Service {
         // close any focusable overlay of ours first so the injected key reaches the game
         dismissPrompt(); dismissMiniCard();
         DailyTrigger.perform(this, false, (ok, msg) -> toastLong(msg));
-    }
-
-    private void startCalibration() {
-        if (calibrating) return;
-        dismissPrompt();
-        calibrating = true;
-        calX = settings.dailyX; calY = settings.dailyY;
-        FrameLayout root = new FrameLayout(this);
-        root.setBackgroundColor(0x88000000);
-        TextView tip = Ui.tv(this, "把十字拖动到光遇每日任务图标上，然后点保存\n当前：" + String.format(Locale.US, "%.1f%%, %.1f%%", calX * 100, calY * 100), 13, Color.WHITE, Typeface.BOLD);
-        tip.setGravity(Gravity.CENTER);
-        tip.setPadding(Ui.dp(this, 16), Ui.dp(this, 14), Ui.dp(this, 16), Ui.dp(this, 14));
-        tip.setBackground(Ui.round(this, 0xB3000000, 14));
-        FrameLayout.LayoutParams tlp = new FrameLayout.LayoutParams(FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.TOP | Gravity.CENTER_HORIZONTAL);
-        tlp.topMargin = Ui.dp(this, 50);
-        root.addView(tip, tlp);
-
-        TextView cross = Ui.tv(this, "✛", 44, Color.WHITE, Typeface.BOLD);
-        cross.setGravity(Gravity.CENTER);
-        cross.setBackground(Ui.roundStroke(this, 0x22000000, 0xCCFFFFFF, 24));
-        root.addView(cross, new FrameLayout.LayoutParams(Ui.dp(this, 64), Ui.dp(this, 64)));
-        final TextView tipRef = tip;
-        final TextView crossRef = cross;
-        final Runnable updatePos = new Runnable() {
-            @Override public void run() {
-                int cx = (int) (calX * sw()), cy = (int) (calY * sh());
-                crossRef.setTranslationX(cx - crossRef.getWidth() / 2f);
-                crossRef.setTranslationY(cy - crossRef.getHeight() / 2f);
-                tipRef.setText("把十字拖动到光遇每日任务图标上，然后点保存\n当前：" + String.format(Locale.US, "%.1f%%, %.1f%%", calX * 100, calY * 100));
-            }
-        };
-        root.setOnTouchListener(new View.OnTouchListener() {
-            @Override public boolean onTouch(View v, MotionEvent e) {
-                if (e.getActionMasked() == MotionEvent.ACTION_DOWN || e.getActionMasked() == MotionEvent.ACTION_MOVE) {
-                    calX = clampF(e.getX() / sw(), 0.01f, 0.99f);
-                    calY = clampF(e.getY() / sh(), 0.01f, 0.99f);
-                    updatePos.run();
-                    return true;
-                }
-                return true;
-            }
-        });
-        LinearLayout actions = Ui.row(this);
-        actions.setGravity(Gravity.CENTER);
-        TextView save = Ui.tv(this, "保存位置", 14, Color.WHITE, Typeface.BOLD);
-        save.setPadding(Ui.dp(this, 18), Ui.dp(this, 10), Ui.dp(this, 18), Ui.dp(this, 10));
-        save.setBackground(Ui.round(this, Ui.blue(this), 12));
-        save.setOnClickListener(v -> {
-            settings.dailyX = calX; settings.dailyY = calY;
-            Prefs.saveSettings(this, settings);
-            removeCalibration();
-            toast("已保存任务图标位置");
-            if (expanded && tab.equals("settings")) refreshContent();
-        });
-        TextView cancel = Ui.tv(this, "取消", 14, Color.WHITE, Typeface.BOLD);
-        cancel.setPadding(Ui.dp(this, 18), Ui.dp(this, 10), Ui.dp(this, 18), Ui.dp(this, 10));
-        cancel.setBackground(Ui.round(this, 0x66000000, 12));
-        cancel.setOnClickListener(v -> removeCalibration());
-        actions.addView(save);
-        actions.addView(Ui.hspace(this, 12));
-        actions.addView(cancel);
-        FrameLayout.LayoutParams alp = new FrameLayout.LayoutParams(FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
-        alp.bottomMargin = Ui.dp(this, 48);
-        root.addView(actions, alp);
-
-        calibrateLayer = root;
-        WindowManager.LayoutParams lp = baseParams(WindowManager.LayoutParams.MATCH_PARENT, WindowManager.LayoutParams.MATCH_PARENT, true);
-        try { wm.addView(calibrateLayer, lp); } catch (Exception e) { calibrating = false; calibrateLayer = null; return; }
-        root.post(updatePos);
-    }
-
-    private void removeCalibration() {
-        if (calibrateLayer != null) {
-            try { wm.removeView(calibrateLayer); } catch (Exception ignored) {}
-            calibrateLayer = null;
-        }
-        calibrating = false;
-        if (expanded) scheduleAutoCollapse();
     }
 
     // ================================================================ TAB CALENDAR
@@ -4164,18 +4059,16 @@ public class OverlayService extends Service {
         if (qa.kind.equals("net")) { toggleNetFromOverlay(); return; }
         if (qa.kind.equals("card:tasks")) { openMiniCard("tasks"); return; }
         if (qa.kind.equals("card:calendar")) { openMiniCard("calendar"); return; }
-        if (qa.kind.equals("calibrate")) { startCalibration(); return; }
-        if (qa.kind.startsWith("tab:")) {
-            if (!expanded) expand();
-            handler.postDelayed(() -> openTab(qa.kind.substring(4)), expanded ? 60 : 260);
+        if (qa.kind.equals("hideui")) { hideUiFromBall(); return; }
+        if (qa.kind.equals("music:toggle")) {
+            boolean idle = com.shier.skytools.music.Bus.getQueue().isEmpty()
+                    || com.shier.skytools.music.Bus.getState() == com.shier.skytools.music.Bus.State.STOPPED;
+            if (idle) { bottomTip("请先点播至少一首歌"); return; }
+            PlayerService.start(this, PlayerService.ACTION_TOGGLE);
+            handler.postDelayed(() -> bottomTip(
+                    com.shier.skytools.music.Bus.getState() == com.shier.skytools.music.Bus.State.PLAYING ? "正在播放" : "已暂停"), 320);
             return;
         }
-        SkyAccessibilityService s = SkyAccessibilityService.get();
-        if (s == null) { toast("无障碍服务未开启"); return; }
-        if (qa.kind.equals("global:back")) s.globalBack();
-        else if (qa.kind.equals("global:home")) s.globalHome();
-        else if (qa.kind.equals("global:recents")) s.globalRecents();
-        else if (qa.kind.equals("global:notifications")) s.globalNotifications();
     }
 
     /** Small independent info card opened by a quick ball. */
@@ -4294,9 +4187,7 @@ public class OverlayService extends Service {
 
     private static final String[][] BALL_QUICK_CANDIDATES = {
             {"扫码识别", "qrheight"}, {"断网开关", "net"}, {"任务卡", "card:tasks"}, {"日历卡", "card:calendar"},
-            {"播放暂停", "music:toggle"}, {"每日任务", "daily"}, {"隐藏界面", "hideui"},
-            {"打开首页", "tab:home"}, {"打开日历", "tab:calendar"}, {"打开任务", "tab:tasks"},
-            {"打开备忘", "tab:notes"}, {"打开身高", "tab:height"}, {"打开音乐", "tab:music"}, {"打开设置", "tab:settings"}
+            {"播放暂停", "music:toggle"}, {"每日任务", "daily"}, {"隐藏界面", "hideui"}
     };
 
     private String ballQuickLabel(String kind) {
@@ -4490,12 +4381,6 @@ public class OverlayService extends Service {
         if (kind.equals("card:tasks")) { openMiniCard("tasks"); return; }
         if (kind.equals("card:calendar")) { openMiniCard("calendar"); return; }
         if (kind.equals("daily")) { runDailyAction(); return; }
-        if (kind.startsWith("tab:")) {
-            final String t = kind.substring(4);
-            if (!expanded) expand();
-            handler.postDelayed(() -> openTab(t), expanded ? 80 : 280);
-            return;
-        }
     }
 
     /** 轮盘里的扫码识别：走屏幕捕获流程，结果弹小窗。 */
@@ -4587,7 +4472,6 @@ public class OverlayService extends Service {
         bottomTip("悬浮窗已隐藏 · 点通知栏恢复", 4200);
         try {
             dismissBallWheel(); dismissHeightMini(); dismissPrompt(); dismissMiniCard();
-            removeCalibration();
             if (ballView != null) { try { wm.removeView(ballView); } catch (Exception ignored) {} }
             if (panelView != null) { try { wm.removeView(panelView); } catch (Exception ignored) {} }
             ballView = null; panelView = null; expanded = false; panelFocusable = false;
@@ -4705,7 +4589,6 @@ public class OverlayService extends Service {
                 startActivity(i);
             } else toast("悬浮窗权限已授予");
         }));
-        perm.addView(settingRow(R.drawable.ic_tasks, "无障碍服务", accessibilityStatus(), this::openAccSettings));
         perm.addView(settingRow(R.drawable.ic_refresh, "忽略电池优化", isIgnoringBattery() ? "已忽略 · 后台不会被清" : "未忽略 · 点击申请", this::requestIgnoreBattery));
         perm.addView(settingRow(R.drawable.ic_bell, "通知权限", Build.VERSION.SDK_INT >= 33 ? "Android 13+ 需要（前台服务通知）" : "当前系统无需申请", () -> {
             if (Build.VERSION.SDK_INT >= 33) {
@@ -4742,7 +4625,7 @@ public class OverlayService extends Service {
         add.setOnClickListener(v -> showAddQuickDialog());
         qh.addView(add);
         qa.addView(qh);
-        qa.addView(Ui.tv(this, "默认全部关闭；需要哪个再打开。开启后屏幕上会出现独立小浮球：点一下直接执行（如查看每日任务、返回键），或弹出今日任务/日历迷你卡；可拖动，位置自动保存。", 9, Ui.ink2(this)));
+        qa.addView(Ui.tv(this, "默认全部关闭；需要哪个再打开。开启后屏幕上会出现独立小浮球：点一下直接执行（如查看每日任务、断网、隐藏界面），或弹出今日任务/日历迷你卡；可拖动，位置自动保存。", 9, Ui.ink2(this)));
         qa.addView(Ui.vspace(this, 4));
         qa.addView(settingRow(R.drawable.ic_spark, "快捷浮球大小", Math.round(settings.quickBallSizeDp) + " dp", this::showQuickBallSizeDialog));
         qa.addView(settingRow(R.drawable.ic_layers, "快捷浮球样式", quickBallStyleLabel(), this::showQuickBallStyleDialog));
@@ -4818,11 +4701,6 @@ public class OverlayService extends Service {
         about.addView(settingRow(R.drawable.ic_trash, "清除全部本地数据", "备忘录、任务、快捷按钮与设置", this::confirmClearData));
         col.addView(about);
         return col;
-    }
-
-    private String accessibilityStatus() {
-        if (isAccessibilityEnabled()) return SkyAccessibilityService.isReady() ? "已连接 · 供快捷浮球全局按键" : "已开启但未连接 · 点此重新打开设置";
-        return "未开启 · 点击前往开启";
     }
 
     private String themeLabel(int m) { return m == 1 ? "浅色" : (m == 2 ? "深色" : "跟随系统"); }
@@ -5081,14 +4959,8 @@ public class OverlayService extends Service {
                 {"查看每日任务（直接触发）", "daily", "1"},
                 {"今日任务迷你卡", "card:tasks", "1"},
                 {"今日日历迷你卡", "card:calendar", "1"},
-                {"返回键", "global:back", "1"},
-                {"主页键", "global:home", "1"},
-                {"最近任务", "global:recents", "1"},
-                {"通知栏", "global:notifications", "1"},
-                {"打开面板 · 日历", "tab:calendar", "0"},
-                {"打开面板 · 任务", "tab:tasks", "0"},
-                {"打开面板 · 备忘", "tab:notes", "0"},
-                {"打开面板 · 身高", "tab:height", "0"},
+                {"隐藏悬浮窗", "hideui", "1"},
+                {"音乐 播放/暂停", "music:toggle", "1"},
 
         };
         LinearLayout box = Ui.col(this);
@@ -5559,30 +5431,6 @@ public class OverlayService extends Service {
     private void bottomTip(String s) { bottomTip(s, 2200); }
 
     // ================================================================ SYSTEM SETTINGS HELPERS
-    private void openAccSettings() {
-        try {
-            Intent i = new Intent(android.provider.Settings.ACTION_ACCESSIBILITY_SETTINGS);
-            i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-            startActivity(i);
-            toast("找到「SkyTools · 任务按键」并开启");
-        } catch (Exception e) { toast("无法打开无障碍设置"); }
-    }
-
-    private boolean isAccessibilityEnabled() {
-        if (SkyAccessibilityService.get() != null) return true;
-        try {
-            android.view.accessibility.AccessibilityManager am = (android.view.accessibility.AccessibilityManager) getSystemService(ACCESSIBILITY_SERVICE);
-            java.util.List<android.accessibilityservice.AccessibilityServiceInfo> list = am.getEnabledAccessibilityServiceList(android.accessibilityservice.AccessibilityServiceInfo.FEEDBACK_ALL_MASK);
-            for (android.accessibilityservice.AccessibilityServiceInfo info : list) {
-                if (info.getResolveInfo() != null && info.getResolveInfo().serviceInfo != null
-                        && getPackageName().equals(info.getResolveInfo().serviceInfo.packageName)) return true;
-            }
-        } catch (Exception ignored) {}
-        String enabled = android.provider.Settings.Secure.getString(getContentResolver(), android.provider.Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES);
-        return enabled != null && (enabled.contains(getPackageName() + "/" + SkyAccessibilityService.class.getName())
-                || enabled.contains(getPackageName() + "/.SkyAccessibilityService"));
-    }
-
     private boolean isIgnoringBattery() {
         if (Build.VERSION.SDK_INT >= 23) {
             android.os.PowerManager pm = (android.os.PowerManager) getSystemService(POWER_SERVICE);
@@ -5611,7 +5459,6 @@ public class OverlayService extends Service {
         boolean orientationChanged = newConfig.orientation != lastOrientation;
         lastOrientation = newConfig.orientation;
         if (orientationChanged && promptOpen) dismissPrompt();
-        if (orientationChanged && calibrating) removeCalibration();
         if (expanded && panelView != null && panelParams != null) {
             panelParams.width = calcPanelWidth();
             panelParams.height = calcPanelHeight();

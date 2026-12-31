@@ -1219,9 +1219,6 @@ public class MainActivity extends Activity {
         perm.addView(Ui.vspace(this, 6));
         perm.addView(settingRow(R.drawable.ic_layers, "悬浮窗开关", overlayToggleSub(), this::toggleOverlay));
         perm.addView(settingRow(R.drawable.ic_layers, "悬浮窗权限", "需要「显示在其他应用上层」", this::openOverlayPermission));
-        perm.addView(settingRow(R.drawable.ic_tasks, "无障碍服务", isAccessibilityEnabled() ? "已开启 · 供快捷浮球返回/主页等全局按键" : "未开启 · 点击前往开启（快捷浮球全局按键）", () -> {
-            try { startActivity(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)); } catch (Exception ignored) {}
-        }));
         perm.addView(settingRow(R.drawable.ic_bell, "通知权限", Build.VERSION.SDK_INT >= 33 ? "Android 13+ 需要，用于前台服务" : "当前系统无需申请", this::requestNotificationPermissionIfNeeded));
         perm.addView(settingRow(R.drawable.ic_refresh, "忽略电池优化", "防止后台被清理", this::requestIgnoreBattery));
         perm.addView(settingRow(R.drawable.ic_sunset, "防熄屏", settings.keepAwake ? "已开启 · 屏幕保持常亮" : "已关闭 · 点击开启", this::toggleKeepAwake));
@@ -1525,17 +1522,9 @@ public class MainActivity extends Activity {
         if (kind.equals("daily")) return R.drawable.ic_bell;
         if (kind.equals("card:tasks")) return R.drawable.ic_tasks;
         if (kind.equals("card:calendar")) return R.drawable.ic_calendar;
-        if (kind.startsWith("tab:")) {
-            String t = kind.substring(4);
-            if (t.equals("calendar")) return R.drawable.ic_calendar;
-            if (t.equals("tasks")) return R.drawable.ic_tasks;
-            if (t.equals("notes")) return R.drawable.ic_note;
-            if (t.equals("wings")) return R.drawable.ic_wings;
-            if (t.equals("height")) return R.drawable.ic_height;
-        }
-        if (kind.startsWith("global:")) return R.drawable.ic_layers;
-        if (kind.equals("calibrate")) return R.drawable.ic_height;
         if (kind.equals("net")) return R.drawable.ic_netoff;
+        if (kind.equals("hideui")) return R.drawable.ic_close;
+        if (kind.equals("music:toggle")) return R.drawable.ic_music;
         return R.drawable.ic_spark;
     }
 
@@ -1656,14 +1645,8 @@ public class MainActivity extends Activity {
                 {"查看每日任务（直接触发）", "daily", "1"},
                 {"今日任务迷你卡", "card:tasks", "1"},
                 {"今日日历迷你卡", "card:calendar", "1"},
-                {"返回键", "global:back", "1"},
-                {"主页键", "global:home", "1"},
-                {"最近任务", "global:recents", "1"},
-                {"通知栏", "global:notifications", "1"},
-                {"打开面板 · 日历", "tab:calendar", "0"},
-                {"打开面板 · 任务", "tab:tasks", "0"},
-                {"打开面板 · 备忘", "tab:notes", "0"},
-                {"打开面板 · 身高", "tab:height", "0"},
+                {"隐藏悬浮窗", "hideui", "1"},
+                {"音乐 播放/暂停", "music:toggle", "1"},
 
         };
         String[] labels = new String[options.length];
@@ -1866,13 +1849,6 @@ public class MainActivity extends Activity {
                     selectTab("settings");
                     notifyAppearanceChanged();
                 }).show();
-    }
-
-    private boolean isAccessibilityEnabled() {
-        if (SkyAccessibilityService.isReady()) return true;
-        String enabled = Settings.Secure.getString(getContentResolver(), Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES);
-        return enabled != null && (enabled.contains(getPackageName() + "/" + SkyAccessibilityService.class.getName())
-                || enabled.contains(getPackageName() + "/.SkyAccessibilityService"));
     }
 
     private void sendDailyTask() {

@@ -2,7 +2,7 @@
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Min SDK](https://img.shields.io/badge/minSdk-26-green.svg)]()
-[![Version](https://img.shields.io/badge/version-1.31.20-orange.svg)]()
+[![Version](https://img.shields.io/badge/version-1.31.21-orange.svg)]()
 [![Platform](https://img.shields.io/badge/platform-Android%208.0%2B-blue.svg)]()
 
 SkyTools 是一款《光·遇》（Sky: Children of the Light）玩家的 Android 伴侣工具箱：
@@ -18,7 +18,7 @@ SkyTools 是一款《光·遇》（Sky: Children of the Light）玩家的 Androi
     **长按弹出半圆快捷轮盘**（最多 4 个动作，可自定义：扫码识别 / 断网 / 任务卡 / 音乐控制 / 隐藏界面等）；
     隐藏界面后从通知栏一点即恢复
   - 独立快捷浮球：与主球互不影响，可单独运行；支持 11 种内置图标 + 相册自定义图标、独立大小与配色、拖动保存位置
-  - 快捷操作：每日任务、今日任务 / 日历迷你卡、返回 / 主页 / 最近任务 / 通知栏，以及打开指定面板页
+  - 快捷操作：每日任务、今日任务 / 日历迷你卡、断网、隐藏界面、音乐播放暂停
   - 主界面 / 悬浮窗全部使用 iOS 风格底部 Action Sheet 与弹性动效
 - **活动日历**：活动日、复刻、特殊事件（碎石 / 红石雨等），遇境 / 云巢天气与
   下次变化倒计时、碎石降落实时倒计时，日期详情
@@ -50,9 +50,9 @@ SkyTools 是一款《光·遇》（Sky: Children of the Light）玩家的 Androi
 ## 系统要求
 
 - Android 8.0（API 26）及以上
-- 每日任务与快捷浮球的全局按键需要 [Shizuku](https://shizuku.rikka.app/)（或 Sui / 无线 ADB）
+- 每日任务需要 [Shizuku](https://shizuku.rikka.app/)（或 Sui / 无线 ADB）
 - 每日任务发送键值需要 **arm64-v8a** 设备（与 `libvkbd.so` 一致）
-- 悬浮窗、无障碍服务、屏幕捕获权限按需授予
+- 悬浮窗、屏幕捕获权限按需授予
 
 ## 安装
 
@@ -92,7 +92,6 @@ app/src/main/java/com/shier/skytools/
 │   ├── OverlayService.java 悬浮球 / 面板 / 快捷浮球 / 迷你卡
 │   ├── Ui.java, Icon.java  设计系统与图标
 │   ├── Sheet.java          iOS 风格底部操作表 / 弹窗
-│   ├── SkyAccessibilityService.java   全局按键服务
 │   ├── ScreenCaptureService.java      屏幕捕获服务
 │   └── ImagePickerActivity.java, CaptureActivity.java
 └── shizuku/  Shizuku 特权通道

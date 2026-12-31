@@ -170,9 +170,9 @@ public final class Prefs {
     public static List<QuickAction> defaultQuick() {
         List<QuickAction> l = new ArrayList<>();
         l.add(new QuickAction("q1", "每日任务", "daily"));
-        l.add(new QuickAction("q2", "日历", "tab:calendar"));
-        l.add(new QuickAction("q3", "任务", "tab:tasks"));
-        l.add(new QuickAction("q4", "备忘", "tab:notes"));
+        l.add(new QuickAction("q2", "任务卡", "card:tasks"));
+        l.add(new QuickAction("q3", "日历卡", "card:calendar"));
+        l.add(new QuickAction("q4", "隐藏界面", "hideui"));
         l.add(new QuickAction("q5", "断网丢包", "net"));
         return l;
     }
@@ -197,6 +197,8 @@ public final class Prefs {
             JSONArray arr = new JSONArray(sp(c).getString("quick_actions_json", ""));
             for (int i = 0; i < arr.length(); i++) out.add(QuickAction.from(arr.getJSONObject(i)));
         } catch (Exception ignored) {}
+        // 清理已删除的旧动作（全局按键 / 打开面板 类）：老配置里可能还存着
+        out.removeIf(q -> q.kind != null && (q.kind.startsWith("global:") || q.kind.startsWith("tab:") || q.kind.equals("calibrate")));
         if (out.isEmpty()) {
             out = defaultQuick();
         } else {
@@ -227,6 +229,7 @@ public final class Prefs {
                 if (k != null && !k.isEmpty()) out.add(k);
             }
         } catch (Exception ignored) { }
+        out.removeIf(k -> k.startsWith("tab:") || k.startsWith("global:"));
         if (out.isEmpty()) {
             out.add("qrheight"); out.add("net"); out.add("card:tasks"); out.add("music:toggle");
         }
@@ -259,7 +262,6 @@ public final class Prefs {
         public int ballStyle = 0;                  // gradient preset
         public boolean autoCollapse = false;       // default OFF (was the cause of unexpected close)
         public int autoCollapseSec = 10;
-        public float dailyX = 0.075f, dailyY = 0.085f;  // screen fractions for the daily-task icon (calibratable)
 
         // Expanded panel geometry
         public float panelWidthDp = 0;             // 0 = auto
@@ -294,8 +296,6 @@ public final class Prefs {
             s.ballIconPath = o.optString("ballIconPath", s.ballIconPath);
             s.ballStyle = o.optInt("ballStyle", s.ballStyle);
             s.ballIcon = o.optString("ballIcon", s.ballIcon);
-            s.dailyX = (float) o.optDouble("dailyX", s.dailyX);
-            s.dailyY = (float) o.optDouble("dailyY", s.dailyY);
             s.panelWidthDp = (float) o.optDouble("panelWidthDp", s.panelWidthDp);
             s.panelHeightFrac = (float) o.optDouble("panelHeightFrac", s.panelHeightFrac);
             s.panelX = (float) o.optDouble("panelX", s.panelX);
@@ -326,8 +326,6 @@ public final class Prefs {
             s.quickBallSizeDp = Math.max(36f, Math.min(80f, s.quickBallSizeDp));
             s.quickBallStyle = Math.max(-1, Math.min(4, s.quickBallStyle));
             if (s.themeMode < 0 || s.themeMode > 2) s.themeMode = 0;
-            s.dailyX = Math.max(0.01f, Math.min(0.99f, s.dailyX));
-            s.dailyY = Math.max(0.01f, Math.min(0.99f, s.dailyY));
             s.panelWidthDp = Math.max(0f, Math.min(520f, s.panelWidthDp));
             s.panelHeightFrac = Math.max(0.30f, Math.min(0.92f, s.panelHeightFrac));
             s.panelX = Math.max(-1f, Math.min(1f, s.panelX));
@@ -351,7 +349,6 @@ public final class Prefs {
         o.put("ballIcon", s.ballIcon); o.put("ballIconPath", s.ballIconPath);
         o.put("ballStyle", s.ballStyle);
         o.put("autoCollapse", s.autoCollapse); o.put("autoCollapseSec", s.autoCollapseSec);
-        o.put("dailyX", s.dailyX); o.put("dailyY", s.dailyY);
         o.put("panelWidthDp", s.panelWidthDp); o.put("panelHeightFrac", s.panelHeightFrac);
         o.put("panelX", s.panelX); o.put("panelY", s.panelY);
         o.put("themeMode", s.themeMode);
