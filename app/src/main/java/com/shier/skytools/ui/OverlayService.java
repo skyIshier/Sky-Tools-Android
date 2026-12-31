@@ -4217,6 +4217,59 @@ public class OverlayService extends Service {
      * （球在上半屏朝下、下半屏朝上、贴左边朝右、贴右边朝左），
      * 弧心可沿垂直轴平移保证整弧落在屏内；点任意空白处关闭。
      */
+    /** 轮盘布局：返回每个按钮左上角坐标 [x0,y0,x1,y1...]；找不到返回 null。 */
+    private float[] findWheelLayout(float cx, float cy, float rb, int btn, int colH,
+                                    int n, int mx, int mt, int mb) {
+        float rMin = rb + btn / 2f + Ui.dp(this, 6);
+        float rMax = rMin + Ui.dp(this, 260);
+        double centerTheta = Math.atan2(oh() / 2f - cy, ow() / 2f - cx);
+        float[] best = null;
+        double bestScore = Double.MAX_VALUE;
+        int[] spreads = {150, 120, 90, 60};
+        for (int dirStep = 0; dirStep <= 18; dirStep++) {
+            for (int sgn = 0; sgn < (dirStep == 0 ? 1 : 2); sgn++) {
+                double theta = centerTheta + Math.toRadians((sgn == 0 ? 1 : -1) * dirStep * 10.0);
+                for (int sp : spreads) {
+                    double spread = Math.toRadians(sp);
+                    for (float r = rMin; r <= rMax; r += 4f) {
+                        float[] pos = new float[n * 2];
+                        boolean ok = true;
+                        for (int i = 0; i < n && ok; i++) {
+                            double phi = n == 1 ? theta : theta - spread / 2.0 + spread * i / (n - 1);
+                            float bx = (float) (cx + r * Math.cos(phi)) - btn / 2f;
+                            float by = (float) (cy + r * Math.sin(phi)) - btn / 2f;
+                            if (bx < mx || bx + btn > ow() - mx || by < mt || by + colH > oh() - mb) { ok = false; break; }
+                            if (distPointRect(cx, cy, bx, by, btn, colH) < rb + Ui.dp(this, 3)) { ok = false; break; }
+                            for (int j = 0; j < i; j++) {
+                                if (rectOverlap(bx, by, btn, colH, pos[j * 2], pos[j * 2 + 1], btn, colH, Ui.dp(this, 4))) {
+                                    ok = false; break;
+                                }
+                            }
+                            pos[i * 2] = bx; pos[i * 2 + 1] = by;
+                        }
+                        if (ok) {
+                            double score = (r - rMin) + dirStep * 6.0 + (150 - sp) * 0.9;
+                            if (score < bestScore) { bestScore = score; best = pos; }
+                            break;   // 该方向该展开角的最小可行半径已找到
+                        }
+                    }
+                }
+            }
+        }
+        return best;
+    }
+
+    private static float distPointRect(float px, float py, float rx, float ry, float rw, float rh) {
+        float dx = Math.max(rx - px, Math.max(0, px - (rx + rw)));
+        float dy = Math.max(ry - py, Math.max(0, py - (ry + rh)));
+        return (float) Math.hypot(dx, dy);
+    }
+
+    private static boolean rectOverlap(float ax, float ay, float aw, float ah,
+                                       float bx, float by, float bw, float bh, float gap) {
+        return !(ax + aw + gap <= bx || bx + bw + gap <= ax || ay + ah + gap <= by || by + bh + gap <= ay);
+    }
+
     private void showBallWheel() {
         dismissBallWheel();
         if (ballView == null) return;
@@ -4232,59 +4285,24 @@ public class OverlayService extends Service {
         int btnDp = 48;
         int btn = Ui.dp(this, btnDp);
         int labelH = Ui.dp(this, 16);
-        int gap = Ui.dp(this, 6);
-        float rMin = rb + btn / 2f + Ui.dp(this, 10);
-        float rMax = rMin + Ui.dp(this, 110);
-        double centerTheta = Math.atan2(oh() / 2f - cy, ow() / 2f - cx);
+        int colH = btn + Ui.dp(this, 2) + labelH;
+        int mx = Ui.dp(this, 6), mt = Ui.dp(this, 8), mb = Ui.dp(this, 34);
 
-        // 逐个按钮做屏内碰撞检测：朝屏幕中心方向找最小可行半径 + 展开角，
-        // 保证贴边/靠角时也全部按钮完整可见、互不遮挡、不压主球。
-        float[] bestPos = null;
-        double bestScore = Double.MAX_VALUE;
-        int[] marginYs = {Ui.dp(this, 34), Ui.dp(this, 6)};
-        for (int pass = 0; pass < marginYs.length && bestPos == null; pass++) {
-            int mx = Ui.dp(this, 6), mt = Ui.dp(this, 8), mb = marginYs[pass];
-            for (int k = 0; k < 24; k++) {
-                double theta = centerTheta + k * Math.PI / 12.0;
-                double dTheta = Math.abs(Math.atan2(Math.sin(theta - centerTheta), Math.cos(theta - centerTheta)));
-                int[] spreads = {90, 120, 150};
-                for (int sp : spreads) {
-                    if (n == 1 && sp != 120) continue;
-                    double step = n > 1 ? Math.toRadians(sp) / (n - 1) : 0;
-                    for (float r = rMin; r <= rMax; r += Ui.dp(this, 6)) {
-                        float[] pos = new float[n * 2];
-                        boolean ok = true;
-                        for (int i = 0; i < n && ok; i++) {
-                            double phi = theta - step * (n - 1) / 2.0 + step * i;
-                            float px = (float) (cx + r * Math.cos(phi));
-                            float py = (float) (cy + r * Math.sin(phi));
-                            float bx = px - btn / 2f, by = py - btn / 2f;
-                            if (bx < mx || bx + btn > ow() - mx || by < mt || by + btn + labelH > oh() - mb) { ok = false; break; }
-                            if (Math.hypot(px - cx, py - cy) < rb + btn / 2f + Ui.dp(this, 3)) { ok = false; break; }
-                            pos[i * 2] = bx; pos[i * 2 + 1] = by;
-                            for (int j = 0; j < i; j++) {
-                                float dx2 = pos[i * 2] - pos[j * 2], dy2 = pos[i * 2 + 1] - pos[j * 2 + 1];
-                                if (Math.hypot(dx2, dy2) < btn + gap) { ok = false; break; }
-                            }
-                        }
-                        if (!ok) continue;
-                        double score = (r - rMin) + dTheta * 60.0 + (sp - 90) * 0.05;
-                        if (score < bestScore) { bestScore = score; bestPos = pos; }
-                        break;   // 该方向该展开角的最小可行半径已找到
-                    }
-                }
-            }
-        }
-        // 兜底：极端窄屏也保证在屏内（可能略挤）
+        // 整个按钮列（圆形+文字标签）按矩形做碰撞检测：
+        // 不出屏、不压主球、互不重叠；方向以「朝屏幕中心」为基准扫描，
+        // 贴边 / 靠角时自动换角度与半径，避免旧版只按圆心距算导致遮挡。
+        float[] bestPos = findWheelLayout(cx, cy, rb, btn, colH, n, mx, mt, mb);
+        if (bestPos == null) bestPos = findWheelLayout(cx, cy, rb, btn, colH, n, mx, mt, Ui.dp(this, 4));
         if (bestPos == null) {
+            // 最后兜底：沿离球最远的一条横边排一行（必然互不重叠）
             bestPos = new float[n * 2];
-            double step = n > 1 ? Math.toRadians(120) / (n - 1) : 0;
+            int gap = Ui.dp(this, 10);
+            int need = n * btn + (n - 1) * gap;
+            int pad = Math.max(mx + Ui.dp(this, 4), (ow() - need) / 2);
+            float y = cy > oh() / 2f ? mt : (oh() - mb - colH);
             for (int i = 0; i < n; i++) {
-                double phi = centerTheta - step * (n - 1) / 2.0 + step * i;
-                float px = (float) (cx + rMin * Math.cos(phi));
-                float py = (float) (cy + rMin * Math.sin(phi));
-                bestPos[i * 2] = Math.max(Ui.dp(this, 6), Math.min(px - btn / 2f, ow() - btn - Ui.dp(this, 6)));
-                bestPos[i * 2 + 1] = Math.max(Ui.dp(this, 8), Math.min(py - btn / 2f, oh() - btn - labelH - Ui.dp(this, 8)));
+                float x = Math.min(ow() - mx - btn, pad + i * (btn + gap));
+                bestPos[i * 2] = x; bestPos[i * 2 + 1] = y;
             }
         }
 
@@ -4616,16 +4634,8 @@ public class OverlayService extends Service {
         LinearLayout qa = Ui.card(this, 12);
         LinearLayout qh = Ui.row(this);
         qh.addView(Ui.tv(this, "快捷浮球", 13, Ui.ink(this), Typeface.BOLD), new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1));
-        LinearLayout add = Ui.row(this);
-        add.setPadding(Ui.dp(this, 8), Ui.dp(this, 4), Ui.dp(this, 8), Ui.dp(this, 4));
-        add.setBackground(Ui.round(this, Ui.withAlpha(Ui.surface2(this), settings.opacity), 10));
-        add.addView(Icon.view(this, R.drawable.ic_plus, 12, Ui.blue(this)));
-        add.addView(Ui.hspace(this, 3));
-        add.addView(Ui.tv(this, "添加", 11, Ui.blue(this), Typeface.BOLD));
-        add.setOnClickListener(v -> showAddQuickDialog());
-        qh.addView(add);
         qa.addView(qh);
-        qa.addView(Ui.tv(this, "默认全部关闭；需要哪个再打开。开启后屏幕上会出现独立小浮球：点一下直接执行（如每日任务、断网、隐藏界面），或弹出今日任务/日历迷你卡；可拖动，位置自动保存。", 9, Ui.ink2(this)));
+        qa.addView(Ui.tv(this, "每个功能都能单独开/关。开启后屏幕上会出现独立小浮球：点一下直接执行（如每日任务、断网、隐藏界面），或弹出今日任务/日历迷你卡；可拖动，位置自动保存。", 9, Ui.ink2(this)));
         qa.addView(Ui.vspace(this, 4));
         qa.addView(settingRow(R.drawable.ic_spark, "快捷浮球大小", Math.round(settings.quickBallSizeDp) + " dp", this::showQuickBallSizeDialog));
         qa.addView(settingRow(R.drawable.ic_layers, "快捷浮球样式", quickBallStyleLabel(), this::showQuickBallStyleDialog));
@@ -4661,17 +4671,6 @@ public class OverlayService extends Service {
                 stopServiceIfIdle();
             });
             row.addView(toggle);
-            row.addView(Ui.hspace(this, 6));
-            ImageView del = Icon.view(this, R.drawable.ic_trash, 14, Ui.red(this));
-            del.setOnClickListener(v -> {
-                List<Prefs.QuickAction> list = Prefs.quickActions(this);
-                list.removeIf(x -> x.id.equals(q.id));
-                Prefs.saveQuickActions(this, list);
-                syncQuickBalls();
-                refreshContent();
-                stopServiceIfIdle();
-            });
-            row.addView(del);
             qa.addView(row);
         }
         col.addView(qa);
@@ -4952,50 +4951,6 @@ public class OverlayService extends Service {
         if (expanded) rebuildPanelChrome();
         else showBall();
         notifyAppearanceChanged();
-    }
-
-    private void showAddQuickDialog() {
-        final String[][] options = {
-                {"每日任务", "daily", "1"},
-                {"任务卡", "card:tasks", "1"},
-                {"日历卡", "card:calendar", "1"},
-                {"隐藏界面", "hideui", "1"},
-                {"断网丢包", "net", "1"},
-                {"音乐 播放/暂停", "music:toggle", "1"},
-
-        };
-        LinearLayout box = Ui.col(this);
-        int avail = 0;
-        for (String[] opt : options) {
-            final boolean exists = Prefs.hasQuickKind(this, opt[1]);
-            if (!exists) avail++;
-            LinearLayout row = Ui.row(this);
-            row.setPadding(0, Ui.dp(this, 8), 0, Ui.dp(this, 8));
-            row.addView(Icon.view(this, quickIcon(opt[1]), 16, exists ? Ui.ink2(this) : Ui.blue(this)));
-            row.addView(Ui.hspace(this, 6));
-            row.addView(Ui.tv(this, opt[0] + (exists ? "（已添加）" : ""), 12, exists ? Ui.ink2(this) : Ui.ink(this)), new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1));
-            row.setBackground(Ui.pressable(this, Ui.round(this, android.graphics.Color.TRANSPARENT, 10), 10));
-            row.setOnClickListener(v -> {
-                if (Prefs.hasQuickKind(this, opt[1])) { toast("该功能已添加"); return; }
-                dismissPrompt();
-                List<Prefs.QuickAction> list = Prefs.quickActions(this);
-                Prefs.QuickAction qa = new Prefs.QuickAction(Prefs.newId(), opt[0], opt[1]);
-                qa.floating = "1".equals(opt[2]);
-                qa.fx = 0.86f; qa.fy = 0.30f + (list.size() % 5) * 0.09f;
-                list.add(qa);
-                Prefs.saveQuickActions(this, list);
-                settings = Prefs.settings(this);
-                syncQuickBalls();
-                if (tab.equals("settings") || tab.equals("home")) refreshContent();
-                toast(qa.floating ? "已添加快捷浮球" : "已添加快捷操作");
-            });
-            box.addView(row);
-            View div = new View(this);
-            div.setBackgroundColor(Ui.withAlpha(Ui.divider(this), 0.7f));
-            box.addView(div, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, Ui.dp(this, 1)));
-        }
-        if (avail == 0) box.addView(Ui.tv(this, "所有快捷功能都已添加", 11, Ui.ink2(this)));
-        showPrompt("添加快捷浮球", box, null, "关闭", null);
     }
 
     private Prefs.QuickAction findQuick(String id) {

@@ -2,7 +2,7 @@
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Min SDK](https://img.shields.io/badge/minSdk-26-green.svg)]()
-[![Version](https://img.shields.io/badge/version-1.31.22-orange.svg)]()
+[![Version](https://img.shields.io/badge/version-1.31.23-orange.svg)]()
 [![Platform](https://img.shields.io/badge/platform-Android%208.0%2B-blue.svg)]()
 
 SkyTools 是一款《光·遇》（Sky: Children of the Light）玩家的 Android 伴侣工具箱：
@@ -17,8 +17,7 @@ SkyTools 是一款《光·遇》（Sky: Children of the Light）玩家的 Androi
   - 主悬浮球：可拖动、6 档大小、样式 / 图标可定制，支持液态玻璃面板与毛玻璃背景；
     **长按弹出半圆快捷轮盘**（最多 4 个动作，可自定义：扫码识别 / 断网 / 任务卡 / 音乐控制 / 隐藏界面等）；
     隐藏界面后从通知栏一点即恢复
-  - 独立快捷浮球：与主球互不影响，可单独运行；支持 11 种内置图标 + 相册自定义图标、独立大小与配色、拖动保存位置
-  - 快捷操作：每日任务、今日任务 / 日历迷你卡、断网、隐藏界面、音乐播放暂停
+  - 独立快捷浮球：与主球互不影响；**每个功能单独开关**（每日任务 / 任务卡 / 日历卡 / 隐藏界面 / 断网 / 音乐播放暂停）；支持 11 种内置图标 + 相册自定义图标、独立大小与配色、拖动保存位置
   - 主界面 / 悬浮窗全部使用 iOS 风格底部 Action Sheet 与弹性动效
 - **活动日历**：活动日、复刻、特殊事件（碎石 / 红石雨等），遇境 / 云巢天气与
   下次变化倒计时、碎石降落实时倒计时，日期详情

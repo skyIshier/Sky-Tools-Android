@@ -1252,7 +1252,7 @@ public class MainActivity extends Activity {
 
         LinearLayout qa = Ui.card(this, 16);
         qa.addView(Ui.tv(this, "快捷浮球", 15, Ui.ink(this), Typeface.BOLD));
-        qa.addView(Ui.tv(this, "默认全部关闭；需要哪个再打开。开启后屏幕上会出现独立小浮球：点一下直接执行，或弹出迷你卡片；可拖动，位置自动保存。", 12, Ui.ink2(this)));
+        qa.addView(Ui.tv(this, "每个功能都能单独开/关。开启后屏幕上会出现独立小浮球：点一下直接执行，或弹出迷你卡片；可拖动，位置自动保存。", 12, Ui.ink2(this)));
         qa.addView(Ui.vspace(this, 4));
         qa.addView(settingRow(R.drawable.ic_spark, "快捷浮球大小", Math.round(settings.quickBallSizeDp) + " dp", this::showQuickBallSizeDialog));
         qa.addView(settingRow(R.drawable.ic_layers, "快捷浮球样式", quickBallStyleLabel(), this::showQuickBallStyleDialog));
@@ -1291,23 +1291,8 @@ public class MainActivity extends Activity {
                 selectTab("settings");
             });
             row.addView(toggle);
-            row.addView(Ui.hspace(this, 4));
-            ImageView del = Icon.view(this, R.drawable.ic_trash, 16, Ui.red(this));
-            del.setPadding(Ui.dp(this, 8), Ui.dp(this, 8), Ui.dp(this, 8), Ui.dp(this, 8));
-            del.setOnClickListener(v -> {
-                v.performHapticFeedback(android.view.HapticFeedbackConstants.VIRTUAL_KEY);
-                List<Prefs.QuickAction> list = Prefs.quickActions(this);
-                list.removeIf(x -> x.id.equals(q.id));
-                Prefs.saveQuickActions(this, list);
-                stopOverlayIfIdle();
-                refreshOverlay();
-                selectTab("settings");
-            });
-            row.addView(del);
             qa.addView(row);
         }
-        qa.addView(Ui.vspace(this, 6));
-        qa.addView(Ui.iconBtn(this, R.drawable.ic_plus, "添加快捷浮球", false, v -> showAddQuickDialog()));
         col.addView(qa);
         col.addView(Ui.vspace(this, 12));
 
@@ -1639,40 +1624,6 @@ public class MainActivity extends Activity {
                     selectTab("settings");
                     notifyAppearanceChanged();
                 }).setNegativeButton("取消", null).show();
-    }
-    private void showAddQuickDialog() {
-        final String[][] options = {
-                {"每日任务", "daily", "1"},
-                {"任务卡", "card:tasks", "1"},
-                {"日历卡", "card:calendar", "1"},
-                {"隐藏界面", "hideui", "1"},
-                {"断网丢包", "net", "1"},
-                {"音乐 播放/暂停", "music:toggle", "1"},
-
-        };
-        // 已添加过的功能不再列出，避免同一功能重复添加
-        final java.util.List<String[]> avail = new java.util.ArrayList<>();
-        for (String[] opt : options) if (!Prefs.hasQuickKind(this, opt[1])) avail.add(opt);
-        if (avail.isEmpty()) {
-            Toast.makeText(this, "所有快捷功能都已添加", Toast.LENGTH_SHORT).show();
-            return;
-        }
-        String[] labels = new String[avail.size()];
-        for (int i = 0; i < avail.size(); i++) labels[i] = avail.get(i)[0];
-        dialog().setTitle("添加快捷操作")
-                .setItems(labels, (d, which) -> {
-                    String[] opt = avail.get(which);
-                    List<Prefs.QuickAction> list = Prefs.quickActions(this);
-                    Prefs.QuickAction qa = new Prefs.QuickAction(Prefs.newId(), opt[0], opt[1]);
-                    qa.floating = "1".equals(opt[2]);
-                    qa.fx = 0.86f; qa.fy = 0.30f + (list.size() % 5) * 0.09f;
-                    list.add(qa);
-                    Prefs.saveQuickActions(this, list);
-                    if (qa.floating) ensureQuickBallsRunning();
-                    notifyAppearanceChanged();
-                    selectTab("settings");
-                    Toast.makeText(this, qa.floating ? "已添加快捷浮球，屏幕上点它即可使用" : "已添加快捷操作", Toast.LENGTH_SHORT).show();
-                }).show();
     }
     private void showSizeDialog() {
         final String[] sizes = {"40 dp（小）", "48 dp", "56 dp（默认）", "64 dp", "72 dp", "80 dp（大）"};

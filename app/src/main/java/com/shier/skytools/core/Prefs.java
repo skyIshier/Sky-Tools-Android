@@ -167,13 +167,15 @@ public final class Prefs {
         }
     }
 
+    /** 快捷浮球的全部功能（固定全量展示，逐项开关，不再增删）。 */
     public static List<QuickAction> defaultQuick() {
         List<QuickAction> l = new ArrayList<>();
-        l.add(new QuickAction("q1", "每日任务", "daily"));
-        l.add(new QuickAction("q2", "任务卡", "card:tasks"));
-        l.add(new QuickAction("q3", "日历卡", "card:calendar"));
-        l.add(new QuickAction("q4", "隐藏界面", "hideui"));
-        l.add(new QuickAction("q5", "断网丢包", "net"));
+        l.add(new QuickAction("q_daily", "每日任务", "daily"));
+        l.add(new QuickAction("q_tasks", "任务卡", "card:tasks"));
+        l.add(new QuickAction("q_calendar", "日历卡", "card:calendar"));
+        l.add(new QuickAction("q_hideui", "隐藏界面", "hideui"));
+        l.add(new QuickAction("q_net", "断网丢包", "net"));
+        l.add(new QuickAction("q_music", "音乐 播放/暂停", "music:toggle"));
         return l;
     }
 
@@ -199,23 +201,27 @@ public final class Prefs {
         } catch (Exception ignored) {}
         // 清理已删除的旧动作（全局按键 / 打开面板 类）：老配置里可能还存着
         out.removeIf(q -> q.kind != null && (q.kind.startsWith("global:") || q.kind.startsWith("tab:") || q.kind.equals("calibrate")));
-        // 按功能（kind）去重：同一功能只保留第一个，避免改名后的重复项占多行
+        // 按功能（kind）去重：同一功能只保留第一个（老的随机 id 重复项）
+        List<QuickAction> kept = new ArrayList<>();
         java.util.Set<String> seenKind = new java.util.HashSet<>();
-        List<QuickAction> dedup = new ArrayList<>();
         for (QuickAction q : out) {
             String k = q.kind == null ? "" : q.kind;
-            if (seenKind.add(k)) dedup.add(q);
+            if (seenKind.add(k)) kept.add(q);
         }
-        out = dedup;
-        if (out.isEmpty()) out = defaultQuick();
-        return out;
-    }
-
-    /** 是否已有同功能（kind）的快捷动作（添加对话框去重用）。 */
-    public static boolean hasQuickKind(Context c, String kind) {
-        if (kind == null) return false;
-        for (QuickAction q : quickActions(c)) if (kind.equals(q.kind)) return true;
-        return false;
+        // 固定全量列表：所有功能始终都在，只保留用户已有的开关 / 图标 / 位置
+        List<QuickAction> result = new ArrayList<>();
+        for (QuickAction d : defaultQuick()) {
+            QuickAction hit = null;
+            for (QuickAction q : kept) if (d.kind.equals(q.kind)) { hit = q; break; }
+            if (hit == null) {
+                result.add(d);
+            } else {
+                hit.label = d.label;      // 名称统一用默认的，避免新老两套文案
+                hit.id = d.id;            // 固定 id，位置与开关可稳定保存
+                result.add(hit);
+            }
+        }
+        return result;
     }
 
     public static void saveQuickActions(Context c, List<QuickAction> list) {
