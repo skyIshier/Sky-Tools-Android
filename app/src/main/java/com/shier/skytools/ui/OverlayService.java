@@ -4225,61 +4225,65 @@ public class OverlayService extends Service {
      * 返回每个按钮左上角 [x0,y0,x1,y1...]（相对全屏）；全局坐标。
      */
     private float[] wheelPositions(float cx, float cy, int rb, int btn, int colH, int n) {
+        // 一律按「圆形按钮」的中心对齐主球：横线的圆心与球心同高，
+        // 竖线的圆心与球心同列；文字标签只是挂在圆下方的小尾巴，不参与对齐，
+        // 仅在贴底时为其预留边距（labelTail）。
         float ow = ow(), oh = oh();
-        int mx = Ui.dp(this, 8), mt = Ui.dp(this, 10), mb = Ui.dp(this, 34);
+        int mx = Ui.dp(this, 8), mt = Ui.dp(this, 10);
+        int labelTail = colH - btn + Ui.dp(this, 6);   // 标签 + 余量
+        int mb = labelTail;                            // 底部预留（防标签被裁）
         int gap = Ui.dp(this, 10);
         float[] pos = new float[n * 2];
-        // 距四边距离
+        // 球边缘到屏幕边的空隙
         float dl = cx - rb, dr = ow - cx - rb, dt = cy - rb, db = oh - cy - rb;
         boolean nearLeft = dl < btn + gap + mx, nearRight = dr < btn + gap + mx;
-        boolean nearTop = dt < colH + gap + mt, nearBottom = db < colH + gap + mb;
+        boolean nearTop = dt < btn + gap + mt, nearBottom = db < btn + gap + mb;
         if (!nearLeft && !nearRight && !nearTop && !nearBottom) {
-            // 中间：上 / 下 / 左 / 右 各一个
+            // 中间：上 / 下 / 左 / 右 各一个，圆心分别对准球的四个方向
             for (int i = 0; i < n; i++) {
                 float x, y;
                 switch (i % 4) {
-                    case 0: x = cx - btn / 2f; y = cy - rb - gap - colH; break;      // 上
-                    case 1: x = cx - btn / 2f; y = cy + rb + gap; break;              // 下
-                    case 2: x = cx - rb - gap - btn; y = cy - colH / 2f; break;       // 左
-                    default: x = cx + rb + gap; y = cy - colH / 2f; break;           // 右
+                    case 0: x = cx - btn / 2f; y = cy - rb - gap - btn; break;   // 上：圆心在球正上方
+                    case 1: x = cx - btn / 2f; y = cy + rb + gap; break;          // 下：圆心在球正下方
+                    case 2: x = cx - rb - gap - btn; y = cy - btn / 2f; break;    // 左：圆心与球同高
+                    default: x = cx + rb + gap; y = cy - btn / 2f; break;        // 右：圆心与球同高
                 }
                 pos[i * 2] = x; pos[i * 2 + 1] = y;
             }
-            return clampAll(pos, n, btn, colH, ow, oh, mx, mt, mb);
+            return clampCircles(pos, n, btn, ow, oh, mx, mt, mb);
         }
-        // 靠边/靠角：朝屏幕中心排一条直线
+        // 靠边/靠角：朝屏幕中心方向排一条直线
         boolean centerLeft = cx < ow / 2f;     // 球在左半屏 → 往右排
         boolean centerTop = cy < oh / 2f;      // 球在上半屏 → 往下排
         float totalH = n * btn + (n - 1) * gap;
-        float totalV = n * colH + (n - 1) * gap;
+        float totalV = n * btn + (n - 1) * gap;  // 竖排按圆计，标签不占位（上下留 labelTail 即可）
         boolean horiz = Math.abs(ow / 2f - cx) >= Math.abs(oh / 2f - cy);
-        if (totalH > (ow - mx * 2) + 0.5f) horiz = false;   // 横排放不下 → 竖排
-        if (totalV > (oh - mt - mb) + 0.5f) horiz = true;   // 竖排放不下 → 横排
-        float total = horiz ? totalH : totalV;
+        if (totalH > (ow - mx * 2) + 0.5f) horiz = false;
+        if (totalV + labelTail > (oh - mt - mb) + 0.5f) horiz = true;
         if (horiz) {
-            // 朝中心横向排一条直线，纵向与球对齐
-            float x0 = centerLeft ? cx + rb + gap : cx - rb - gap - total;
+            // 横排：整条线的圆心与球心同高（平行）
+            float x0 = centerLeft ? cx + rb + gap : cx - rb - gap - totalH;
             if (x0 < mx) x0 = mx;
-            if (x0 + total > ow - mx) x0 = Math.max(mx, ow - mx - total);
-            float y0 = Math.max(mt, Math.min(cy - colH / 2f, oh - mb - colH));
+            if (x0 + totalH > ow - mx) x0 = Math.max(mx, ow - mx - totalH);
+            float y0 = Math.max(mt, Math.min(cy - btn / 2f, oh - mb - btn));
             for (int i = 0; i < n; i++) { pos[i * 2] = x0 + i * (btn + gap); pos[i * 2 + 1] = y0; }
         } else {
-            // 朝中心纵向排一条直线，横向与球对齐
-            float y0 = centerTop ? cy + rb + gap : cy - rb - gap - total;
+            // 竖排：整条线的圆心与球心同列
+            float y0 = centerTop ? cy + rb + gap : cy - rb - gap - totalV;
             if (y0 < mt) y0 = mt;
-            if (y0 + total > oh - mb) y0 = Math.max(mt, oh - mb - total);
+            if (y0 + totalV > oh - mb) y0 = Math.max(mt, oh - mb - totalV);
             float x0 = Math.max(mx, Math.min(cx - btn / 2f, ow - mx - btn));
-            for (int i = 0; i < n; i++) { pos[i * 2] = x0; pos[i * 2 + 1] = y0 + i * (colH + gap); }
+            for (int i = 0; i < n; i++) { pos[i * 2] = x0; pos[i * 2 + 1] = y0 + i * (btn + gap); }
         }
-        return clampAll(pos, n, btn, colH, ow, oh, mx, mt, mb);
+        return clampCircles(pos, n, btn, ow, oh, mx, mt, mb);
     }
 
-    /** 把整组按钮平移进屏幕（不改变相互间距）。 */
-    private float[] clampAll(float[] pos, int n, int btn, int colH, float ow, float oh, int mx, int mt, int mb) {
+    /** 把整组「圆形按钮」平移进屏幕（标签只在底部预留，不参与判定）。 */
+    private float[] clampCircles(float[] pos, int n, int btn, float ow, float oh, int mx, int mt, int mb) {
         float minX = Float.MAX_VALUE, minY = Float.MAX_VALUE, maxX = -Float.MAX_VALUE, maxY = -Float.MAX_VALUE;
         for (int i = 0; i < n; i++) {
             minX = Math.min(minX, pos[i * 2]); minY = Math.min(minY, pos[i * 2 + 1]);
-            maxX = Math.max(maxX, pos[i * 2] + btn); maxY = Math.max(maxY, pos[i * 2 + 1] + colH);
+            maxX = Math.max(maxX, pos[i * 2] + btn); maxY = Math.max(maxY, pos[i * 2 + 1] + btn);
         }
         float dx = 0, dy = 0;
         if (maxX > ow - mx) dx = (ow - mx) - maxX;
