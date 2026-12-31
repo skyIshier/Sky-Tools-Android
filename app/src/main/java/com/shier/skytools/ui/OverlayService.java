@@ -3728,8 +3728,8 @@ public class OverlayService extends Service {
         ScreenCaptureService svc = ScreenCaptureService.get();
         if (svc != null && svc.hasProjection()) {
             // hide EVERYTHING of ours so the QR code on screen is not covered
+            //（不弹任何提示——提示本身也是悬浮窗，会被截进画面里干扰二维码）
             hideAllOverlaysForCapture();
-            toast("已隐藏悬浮窗，请展示二维码");
             handler.postDelayed(this::doCaptureDecode, 3000);
             return;
         }
@@ -3738,6 +3738,7 @@ public class OverlayService extends Service {
     }
 
     private void doCaptureDecode() {
+        dismissBottomTip();   // 截屏前兜底：绝不让横幅进画面
         ScreenCaptureService svc = ScreenCaptureService.get();
         if (svc == null || !svc.hasProjection()) {
             heightScanning = false; heightStatusText = "屏幕捕获未就绪，请重试";
