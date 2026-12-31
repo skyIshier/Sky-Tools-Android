@@ -69,7 +69,6 @@ public class OverlayService extends Service {
     public static final String ACTION_HIDE = "com.shier.skytools.OVERLAY_HIDE";
     private static final String CHANNEL_ID = "sky_overlay";
     private static final int NOTIFY_ID = 4201;
-    private static final int HIDE_TIP_ID = 4202;
 
     private WindowManager wm;
     private Prefs.Settings settings;
@@ -211,6 +210,10 @@ public class OverlayService extends Service {
     private boolean ballLongFired = false;
     private Runnable ballLongPress = null;
     private boolean userHiddenUi = false;
+    // 底部横条提示（Service 的系统 Toast 在 Android 12+ 被系统静默拦截）
+    private View tipView = null;
+    private Runnable tipHide = null;
+    private int tipGen = 0;
     // temporary hide (screen capture)
     private boolean overlaysHidden = false;
     private boolean wasExpandedBeforeHide = false;
@@ -328,6 +331,7 @@ public class OverlayService extends Service {
         dismissMiniCard();
         dismissBallWheel();
         dismissHeightMini();
+        dismissBottomTip();
         hideQuickBalls();
         try { rikka.shizuku.Shizuku.removeRequestPermissionResultListener(shizukuPermListener); } catch (Throwable ignored) {}
         if (refreshReceiver != null) try { unregisterReceiver(refreshReceiver); } catch (Exception ignored) {}
@@ -1854,6 +1858,7 @@ public class OverlayService extends Service {
             postNetState();
             if (expanded) refreshContent();
         } else {
+            bottomTip("正在打开 VPN 授权页…");
             try {
                 startActivity(new Intent(this, MainActivity.class)
                         .setFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
@@ -3884,6 +3889,7 @@ public class OverlayService extends Service {
         dismissMiniCard();
         dismissBallWheel();
         dismissHeightMini();
+        dismissBottomTip();
         if (ballView != null) { try { wm.removeView(ballView); } catch (Exception ignored) {} }
         hideImeAndDropFocus();
         if (panelView != null) { try { wm.removeView(panelView); } catch (Exception ignored) {} }
@@ -4287,10 +4293,10 @@ public class OverlayService extends Service {
     // ================================================================ 主球长按快捷轮盘（1.31.17）
 
     private static final String[][] BALL_QUICK_CANDIDATES = {
-            {"扫码识别", "qrheight"}, {"断网开关", "net"}, {"任务迷你卡", "card:tasks"}, {"日历迷你卡", "card:calendar"},
-            {"播放/暂停", "music:toggle"}, {"每日任务", "daily"}, {"隐藏悬浮窗", "hideui"},
-            {"打开 · 首页", "tab:home"}, {"打开 · 日历", "tab:calendar"}, {"打开 · 任务", "tab:tasks"},
-            {"打开 · 备忘", "tab:notes"}, {"打开 · 身高", "tab:height"}, {"打开 · 音乐", "tab:music"}, {"打开 · 设置", "tab:settings"}
+            {"扫码识别", "qrheight"}, {"断网开关", "net"}, {"任务卡", "card:tasks"}, {"日历卡", "card:calendar"},
+            {"播放暂停", "music:toggle"}, {"每日任务", "daily"}, {"隐藏界面", "hideui"},
+            {"打开首页", "tab:home"}, {"打开日历", "tab:calendar"}, {"打开任务", "tab:tasks"},
+            {"打开备忘", "tab:notes"}, {"打开身高", "tab:height"}, {"打开音乐", "tab:music"}, {"打开设置", "tab:settings"}
     };
 
     private String ballQuickLabel(String kind) {
@@ -4324,9 +4330,72 @@ public class OverlayService extends Service {
         dismissBallWheel();
         if (ballView == null) return;
         List<String> kinds = Prefs.ballLongActions(this);
-        if (kinds.size() > 8) kinds = new ArrayList<>(kinds.subList(0, 8));   // 轮盘上限 8 个
+        if (kinds.size() > 4) kinds = new ArrayList<>(kinds.subList(0, 4));   // 轮盘最多 4 个，多了会挤
         int n = kinds.size();
         if (n == 0) return;
+
+        int bs = Ui.dp(this, settings.ballSizeDp);
+        float rb = bs / 2f;
+        float cx = ballParams.x + rb;
+        float cy = ballParams.y + rb;
+        int btnDp = 48;
+        int btn = Ui.dp(this, btnDp);
+        int labelH = Ui.dp(this, 16);
+        int gap = Ui.dp(this, 6);
+        float rMin = rb + btn / 2f + Ui.dp(this, 10);
+        float rMax = rMin + Ui.dp(this, 110);
+        double centerTheta = Math.atan2(oh() / 2f - cy, ow() / 2f - cx);
+
+        // 逐个按钮做屏内碰撞检测：朝屏幕中心方向找最小可行半径 + 展开角，
+        // 保证贴边/靠角时也全部按钮完整可见、互不遮挡、不压主球。
+        float[] bestPos = null;
+        double bestScore = Double.MAX_VALUE;
+        int[] marginYs = {Ui.dp(this, 34), Ui.dp(this, 6)};
+        for (int pass = 0; pass < marginYs.length && bestPos == null; pass++) {
+            int mx = Ui.dp(this, 6), mt = Ui.dp(this, 8), mb = marginYs[pass];
+            for (int k = 0; k < 24; k++) {
+                double theta = centerTheta + k * Math.PI / 12.0;
+                double dTheta = Math.abs(Math.atan2(Math.sin(theta - centerTheta), Math.cos(theta - centerTheta)));
+                int[] spreads = {90, 120, 150};
+                for (int sp : spreads) {
+                    if (n == 1 && sp != 120) continue;
+                    double step = n > 1 ? Math.toRadians(sp) / (n - 1) : 0;
+                    for (float r = rMin; r <= rMax; r += Ui.dp(this, 6)) {
+                        float[] pos = new float[n * 2];
+                        boolean ok = true;
+                        for (int i = 0; i < n && ok; i++) {
+                            double phi = theta - step * (n - 1) / 2.0 + step * i;
+                            float px = (float) (cx + r * Math.cos(phi));
+                            float py = (float) (cy + r * Math.sin(phi));
+                            float bx = px - btn / 2f, by = py - btn / 2f;
+                            if (bx < mx || bx + btn > ow() - mx || by < mt || by + btn + labelH > oh() - mb) { ok = false; break; }
+                            if (Math.hypot(px - cx, py - cy) < rb + btn / 2f + Ui.dp(this, 3)) { ok = false; break; }
+                            pos[i * 2] = bx; pos[i * 2 + 1] = by;
+                            for (int j = 0; j < i; j++) {
+                                float dx2 = pos[i * 2] - pos[j * 2], dy2 = pos[i * 2 + 1] - pos[j * 2 + 1];
+                                if (Math.hypot(dx2, dy2) < btn + gap) { ok = false; break; }
+                            }
+                        }
+                        if (!ok) continue;
+                        double score = (r - rMin) + dTheta * 60.0 + (sp - 90) * 0.05;
+                        if (score < bestScore) { bestScore = score; bestPos = pos; }
+                        break;   // 该方向该展开角的最小可行半径已找到
+                    }
+                }
+            }
+        }
+        // 兜底：极端窄屏也保证在屏内（可能略挤）
+        if (bestPos == null) {
+            bestPos = new float[n * 2];
+            double step = n > 1 ? Math.toRadians(120) / (n - 1) : 0;
+            for (int i = 0; i < n; i++) {
+                double phi = centerTheta - step * (n - 1) / 2.0 + step * i;
+                float px = (float) (cx + rMin * Math.cos(phi));
+                float py = (float) (cy + rMin * Math.sin(phi));
+                bestPos[i * 2] = Math.max(Ui.dp(this, 6), Math.min(px - btn / 2f, ow() - btn - Ui.dp(this, 6)));
+                bestPos[i * 2 + 1] = Math.max(Ui.dp(this, 8), Math.min(py - btn / 2f, oh() - btn - labelH - Ui.dp(this, 8)));
+            }
+        }
 
         wheelBackdrop = new View(this);
         wheelBackdrop.setBackgroundColor(0x30000000);
@@ -4352,80 +4421,41 @@ public class OverlayService extends Service {
         // 点空白处（非按钮）关闭轮盘
         layer.setOnTouchListener((v, e) -> { dismissBallWheel(); return true; });
 
-        int bs = Ui.dp(this, settings.ballSizeDp);
-        float cx = ballParams.x + bs / 2f;
-        float cy = ballParams.y + bs / 2f;
-        // 弧朝屏幕中心方向展开：球在纯左边 → 弧朝右；左下角 → 往右上抬
-        float vx = ow() / 2f - cx;
-        float vy = oh() / 2f - cy;
-        double theta = Math.atan2(vy, vx);
-        float centerDist = (float) Math.sqrt(vx * vx + vy * vy);
-        int btnDp = n <= 4 ? 48 : (n <= 6 ? 44 : 40);
-        int btn = Ui.dp(this, btnDp);
-        // 包围感：按钮中心落在以主球为圆心的弧线上，半径 = 球半径 + 按钮半径 + 间隙
-        float tight = bs / 2f + btn / 2f + Ui.dp(this, 12);
-        double span = Math.toRadians(170);   // 弧展开 170°，两端稍内收防贴边
-        float chord = (btn + Ui.dp(this, 8)) / 2f / (float) Math.sin(span / (2.0 * n));
-        float r = Math.max(tight, chord);
-        // 半径不超过朝中心方向的可用距离，保底 56dp
-        if (r > centerDist - btn / 2f - Ui.dp(this, 8))
-            r = Math.max(Ui.dp(this, 56), centerDist - btn / 2f - Ui.dp(this, 8));
-
-        // 轮圈弧线：连接全部按钮，包围主球
-        final float rcx = cx;
-        final float rcy = cy;
-        final float rr = r;
-        final float rimStart = (float) Math.toDegrees(theta) - 85f;
-        View rim = new View(this) {
-            @Override protected void onDraw(android.graphics.Canvas c) {
-                android.graphics.Paint p = new android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG);
-                p.setStyle(android.graphics.Paint.Style.STROKE);
-                p.setStrokeWidth(Ui.dp(OverlayService.this, 2.5f));
-                p.setColor(Ui.withAlpha(Ui.blue(OverlayService.this), 0.38f));
-                android.graphics.RectF oval = new android.graphics.RectF(rcx - rr, rcy - rr, rcx + rr, rcy + rr);
-                c.drawArc(oval, rimStart, 170, false, p);
-            }
-        };
-        layer.addView(rim, new FrameLayout.LayoutParams(
-                FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
-        rim.setAlpha(0f);
-        rim.animate().alpha(1f).setDuration(200).start();
-
         for (int i = 0; i < n; i++) {
             final String kind = kinds.get(i);
-            // 按中心方向对称展开（-85° … +85°）
-            double phi = theta - span / 2.0 + span * (i + 0.5) / n;
-            float px = (float) (cx + r * Math.cos(phi));
-            float py = (float) (cy + r * Math.sin(phi));
-            int bx = Math.round(px - btn / 2f);
-            int by = Math.round(py - btn / 2f);
-            bx = Math.max(Ui.dp(this, 6), Math.min(bx, ow() - btn - Ui.dp(this, 6)));
-            by = Math.max(Ui.dp(this, 6), Math.min(by, oh() - btn - Ui.dp(this, 26)));
+            float bx = bestPos[i * 2], by = bestPos[i * 2 + 1];
+
+            String label = ballQuickLabel(kind);
+            int accent = Ui.blue(this);
+            boolean netOn = "net".equals(kind) && NetBlackhole.running;
+            if (netOn) { label = "恢复联网"; accent = Ui.orange(this); }
 
             LinearLayout col = Ui.col(this);
             col.setGravity(Gravity.CENTER_HORIZONTAL);
             FrameLayout circle = new FrameLayout(this);
             GradientDrawable cbg = new GradientDrawable();
             cbg.setShape(GradientDrawable.OVAL);
-            cbg.setColor(Ui.withAlpha(Ui.surface(this), 0.97f));
-            cbg.setStroke(Ui.dp(this, 1), Ui.blue(this));
+            cbg.setColor(netOn ? Ui.orange(this) : Ui.withAlpha(Ui.surface(this), 0.97f));
+            cbg.setStroke(Ui.dp(this, 1), accent);
             circle.setBackground(cbg);
             circle.setElevation(Ui.dp(this, 10));
             int ic = Ui.dp(this, Math.round(btnDp * 0.5f));
-            circle.addView(Icon.view(this, ballQuickIcon(kind), btnDp * 0.5f, Ui.blue(this)),
+            circle.addView(Icon.view(this, ballQuickIcon(kind), btnDp * 0.5f, netOn ? Color.WHITE : accent),
                     new FrameLayout.LayoutParams(ic, ic, Gravity.CENTER));
             col.addView(circle, new LinearLayout.LayoutParams(btn, btn));
             col.addView(Ui.vspace(this, 2));
-            col.addView(Ui.tv(this, ballQuickLabel(kind), 10, Ui.ink(this), Typeface.BOLD));
+            TextView lab = Ui.tv(this, label, 10, netOn ? accent : Ui.ink(this), Typeface.BOLD);
+            lab.setSingleLine(true);
+            lab.setGravity(Gravity.CENTER);
+            col.addView(lab, new LinearLayout.LayoutParams(btn, LinearLayout.LayoutParams.WRAP_CONTENT));
             col.setOnClickListener(v -> {
                 v.performHapticFeedback(android.view.HapticFeedbackConstants.VIRTUAL_KEY);
                 dismissBallWheel();
                 runBallQuickAction(kind);
             });
-            FrameLayout.LayoutParams flp = new FrameLayout.LayoutParams(
-                    android.view.ViewGroup.LayoutParams.WRAP_CONTENT, android.view.ViewGroup.LayoutParams.WRAP_CONTENT);
-            flp.leftMargin = bx;
-            flp.topMargin = by;
+            FrameLayout.LayoutParams flp = new FrameLayout.LayoutParams(btn, FrameLayout.LayoutParams.WRAP_CONTENT);
+            flp.leftMargin = Math.round(bx);
+            flp.topMargin = Math.round(by);
             layer.addView(col, flp);
             // 从球心弹出
             float fromX = cx - (bx + btn / 2f), fromY = cy - (by + btn / 2f);
@@ -4449,8 +4479,10 @@ public class OverlayService extends Service {
         if (kind.equals("music:toggle")) {
             boolean idle = com.shier.skytools.music.Bus.getQueue().isEmpty()
                     || com.shier.skytools.music.Bus.getState() == com.shier.skytools.music.Bus.State.STOPPED;
-            if (idle) { toast("请先点播至少一首歌"); return; }
+            if (idle) { bottomTip("请先点播至少一首歌"); return; }
             PlayerService.start(this, PlayerService.ACTION_TOGGLE);
+            handler.postDelayed(() -> bottomTip(
+                    com.shier.skytools.music.Bus.getState() == com.shier.skytools.music.Bus.State.PLAYING ? "正在播放" : "已暂停"), 320);
             return;
         }
         if (kind.equals("hideui")) { hideUiFromBall(); return; }
@@ -4458,7 +4490,12 @@ public class OverlayService extends Service {
         if (kind.equals("card:tasks")) { openMiniCard("tasks"); return; }
         if (kind.equals("card:calendar")) { openMiniCard("calendar"); return; }
         if (kind.equals("daily")) { runDailyAction(); return; }
-        if (kind.startsWith("tab:")) { openTab(kind.substring(4)); return; }
+        if (kind.startsWith("tab:")) {
+            final String t = kind.substring(4);
+            if (!expanded) expand();
+            handler.postDelayed(() -> openTab(t), expanded ? 80 : 280);
+            return;
+        }
     }
 
     /** 轮盘里的扫码识别：走屏幕捕获流程，结果弹小窗。 */
@@ -4546,9 +4583,8 @@ public class OverlayService extends Service {
     private void hideUiFromBall() {
         if (userHiddenUi) return;
         userHiddenUi = true;
-        // 提示放最前并三重保险：长 toast + 高优先级横幅通知 + 常驻通知改文案
-        toastLong("悬浮窗已全部隐藏 · 点通知栏可恢复");
-        postHideTipNotification();
+        // 屏幕下方横条弹窗（Service 里系统 Toast 在 Android 12+ 会被系统屏蔽）
+        bottomTip("悬浮窗已隐藏 · 点通知栏恢复", 4200);
         try {
             dismissBallWheel(); dismissHeightMini(); dismissPrompt(); dismissMiniCard();
             removeCalibration();
@@ -4566,36 +4602,11 @@ public class OverlayService extends Service {
         } catch (Throwable ignored) { }
     }
 
-    /** 高优先级横幅通知：悬浮窗已隐藏，点击恢复。 */
-    private void postHideTipNotification() {
-        try {
-            NotificationManager nm = (NotificationManager) getSystemService(NOTIFICATION_SERVICE);
-            String chId = CHANNEL_ID + ".hide";
-            if (Build.VERSION.SDK_INT >= 26) {
-                NotificationChannel ch = new NotificationChannel(chId, "隐藏提示", NotificationManager.IMPORTANCE_HIGH);
-                ch.setShowBadge(false);
-                nm.createNotificationChannel(ch);
-            }
-            Intent show = new Intent(this, OverlayService.class);
-            show.setAction("com.shier.skytools.SHOW_UI");
-            PendingIntent pi = PendingIntent.getService(this, 2, show,
-                    PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
-            Notification.Builder b = Build.VERSION.SDK_INT >= 26 ? new Notification.Builder(this, chId) : new Notification.Builder(this);
-            b.setContentTitle("SkyTools · 悬浮窗已隐藏")
-                    .setContentText("点击这条通知恢复悬浮窗与歌词浮窗")
-                    .setSmallIcon(R.drawable.ic_stat)
-                    .setContentIntent(pi)
-                    .setAutoCancel(true);
-            nm.notify(HIDE_TIP_ID, b.build());
-        } catch (Exception ignored) { }
-    }
-
     /** 通知栏点击恢复被隐藏的悬浮窗 UI。 */
     private void restoreUiFromNotification() {
         if (!userHiddenUi) return;
         userHiddenUi = false;
-        toast("悬浮窗已恢复");
-        try { ((NotificationManager) getSystemService(NOTIFICATION_SERVICE)).cancel(HIDE_TIP_ID); } catch (Exception ignored) {}
+        bottomTip("悬浮窗已恢复");
         try {
             syncQuickBalls();
             if (musicWinRoot != null && musicWinParams != null) { try { wm.addView(musicWinRoot, musicWinParams); } catch (Exception ignored) {} }
@@ -4608,6 +4619,8 @@ public class OverlayService extends Service {
     /** 轮盘动作编辑器（悬浮窗内）。 */
     private void showBallLongEditor() {
         LinearLayout box = Ui.col(this);
+        box.addView(Ui.tv(this, "最多 4 个 · 显示在长按主球弹出的轮盘上", 10, Ui.ink2(this)));
+        box.addView(Ui.vspace(this, 4));
         final List<String> sel = new ArrayList<>(Prefs.ballLongActions(this));
         for (String[] c : BALL_QUICK_CANDIDATES) {
             final String kind = c[1];
@@ -4617,7 +4630,7 @@ public class OverlayService extends Service {
             tv.setBackground(Ui.pressable(this, Ui.round(this, Ui.withAlpha(Ui.surface2(this), settings.opacity), 10), 10));
             tv.setOnClickListener(v -> {
                 if (sel.contains(kind)) sel.remove(kind);
-                else if (sel.size() >= 8) { toast("最多选 8 个动作"); return; }
+                else if (sel.size() >= 4) { toast("最多选 4 个动作"); return; }
                 else sel.add(kind);
                 tv.setText((sel.contains(kind) ? "✓ " : "") + c[0]);
                 tv.setTextColor(sel.contains(kind) ? Ui.blue(this) : Ui.ink(this));
@@ -5491,8 +5504,59 @@ public class OverlayService extends Service {
     }
 
 
-    private void toast(String s) { try { Toast.makeText(this, s, Toast.LENGTH_SHORT).show(); } catch (Exception ignored) {} }
-    private void toastLong(String s) { try { Toast.makeText(this, s, Toast.LENGTH_LONG).show(); } catch (Exception ignored) {} }
+    private void toast(String s) { bottomTip(s, 2200); }
+    private void toastLong(String s) { bottomTip(s, 3600); }
+
+    /** 屏幕底部横条弹窗，过一会自动消失（不挡触摸）。 */
+    private void bottomTip(String s, long ms) {
+        if (s == null || s.isEmpty()) return;
+        if (Looper.myLooper() != Looper.getMainLooper()) { handler.post(() -> bottomTip(s, ms)); return; }
+        dismissBottomTip();
+        final int gen = ++tipGen;
+        TextView tv = new TextView(this);
+        tv.setText(s);
+        tv.setTextColor(0xFFFFFFFF);
+        tv.setTextSize(13);
+        tv.setGravity(Gravity.CENTER);
+        tv.setPadding(Ui.dp(this, 18), Ui.dp(this, 10), Ui.dp(this, 18), Ui.dp(this, 10));
+        GradientDrawable bg = new GradientDrawable();
+        bg.setCornerRadius(Ui.dp(this, 22));
+        bg.setColor(0xE6171A22);
+        tv.setBackground(bg);
+        tv.setElevation(Ui.dp(this, 12));
+        tv.setMaxWidth(Math.max(Ui.dp(this, 160), sw() - Ui.dp(this, 44)));
+        WindowManager.LayoutParams p = new WindowManager.LayoutParams(
+                WindowManager.LayoutParams.WRAP_CONTENT,
+                WindowManager.LayoutParams.WRAP_CONTENT,
+                overlayType(),
+                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+                        | WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
+                        | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+                android.graphics.PixelFormat.TRANSLUCENT);
+        p.gravity = Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL;
+        p.y = Ui.dp(this, 88);
+        tipView = tv;
+        try { wm.addView(tv, p); } catch (Throwable e) {
+            tipView = null;
+            try { Toast.makeText(this, s, Toast.LENGTH_SHORT).show(); } catch (Exception ignored) {}
+            return;
+        }
+        tv.setAlpha(0f); tv.setTranslationY(Ui.dp(this, 12));
+        tv.animate().alpha(1f).translationY(0f).setDuration(180).start();
+        tipHide = () -> { if (gen != tipGen) return; dismissBottomTip(); };
+        handler.postDelayed(tipHide, ms);
+    }
+
+    private void dismissBottomTip() {
+        if (tipHide != null) { handler.removeCallbacks(tipHide); tipHide = null; }
+        if (tipView != null) {
+            View v = tipView; tipView = null;
+            try { wm.removeView(v); } catch (Exception ignored) {}
+        }
+    }
+
+    /** 底部提示（长按轮盘隐藏 UI 等需要用户看到恢复入口时使用）。 */
+    private void bottomTip(String s) { bottomTip(s, 2200); }
 
     // ================================================================ SYSTEM SETTINGS HELPERS
     private void openAccSettings() {

@@ -230,12 +230,19 @@ public final class Prefs {
         if (out.isEmpty()) {
             out.add("qrheight"); out.add("net"); out.add("card:tasks"); out.add("music:toggle");
         }
+        // 长按轮盘最多 4 个：多了会挤在一起互相遮挡
+        if (out.size() > 4) out = new ArrayList<>(out.subList(0, 4));
         return out;
     }
 
     public static void saveBallLongActions(Context c, List<String> kinds) {
         JSONArray arr = new JSONArray();
-        for (String k : kinds) if (k != null && !k.isEmpty()) arr.put(k);
+        int n = 0;
+        for (String k : kinds) {
+            if (k == null || k.isEmpty()) continue;
+            arr.put(k);
+            if (++n >= 4) break;
+        }
         sp(c).edit().putString("ball_long_actions", arr.toString()).apply();
     }
 
