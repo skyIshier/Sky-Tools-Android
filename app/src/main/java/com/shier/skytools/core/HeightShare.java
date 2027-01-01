@@ -56,9 +56,7 @@ public final class HeightShare {
         sb.append("当前身高：").append(r.current).append("（号数 ").append(r.currentNum).append("）\n");
         sb.append("最高：").append(r.max).append("（号数 ").append(r.maxNum).append("）\n");
         sb.append("最低：").append(r.min).append("（号数 ").append(r.minNum).append("）\n");
-        if (r.roleId != null && !r.roleId.isEmpty()) sb.append("角色 ID：").append(r.roleId).append("\n");
         sb.append("scale：").append(r.scale).append("\n");
-        sb.append("height：").append(r.height).append("\n");
         sb.append("测量时间：").append(nowText());
         return sb.toString();
     }
@@ -112,11 +110,10 @@ public final class HeightShare {
         Paint parP = new Paint(Paint.ANTI_ALIAS_FLAG);
         parP.setTypeface(monoB); parP.setTextSize(34f);
         java.util.List<String> sLines = wrap(parP, String.valueOf(r.scale), CW - 64f);
-        java.util.List<String> hLines = wrap(parP, String.valueOf(r.height), CW - 64f);
 
         float panelH = 24f + (36f + curLines.size() * 42f + 20f) + (36f + maxLines.size() * 42f + 20f)
                 + (36f + minLines.size() * 42f) + 24f;
-        float paramH = 24f + (30f + sLines.size() * 38f + 20f) + (30f + hLines.size() * 38f) + 24f;
+        float paramH = 24f + (30f + sLines.size() * 38f) + 24f;
         int H = Math.round(PAD + 268f + panelH + 42f + paramH + 230f);
 
         Bitmap bmp = Bitmap.createBitmap(W, H, Bitmap.Config.ARGB_8888);
@@ -160,7 +157,7 @@ public final class HeightShare {
         iy = valueBlock(cv, iy, "最低可达", "号数 " + r.minNum, minLines, TEXT, valP, 42f, labP, numP, PAD + 32f, RX - 32f);
         y += panelH + 42f;
 
-        // panel 2: scale / height, full values
+        // panel 2: scale, full value
         cv.drawRoundRect(new RectF(PAD, y, RX, y + paramH), 16, 16, plate);
         cv.drawRoundRect(new RectF(PAD, y, RX, y + paramH), 16, 16, plateStroke);
         float py = y + 24f;
@@ -169,9 +166,6 @@ public final class HeightShare {
         drawTop(cv, kP, "scale", PAD + 32f, py); py += 30f;
         parP.setColor(TEXT);
         for (String l : sLines) { drawTop(cv, parP, l, PAD + 32f, py); py += 38f; }
-        py += 20f;
-        drawTop(cv, kP, "height", PAD + 32f, py); py += 30f;
-        for (String l : hLines) { drawTop(cv, parP, l, PAD + 32f, py); py += 38f; }
 
         // footer: formula + brand
         float fy = H - 150f;

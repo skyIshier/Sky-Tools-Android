@@ -1017,7 +1017,6 @@ public class MainActivity extends Activity {
         rc.addView(detailRow("最低", r.min + "（号数 " + r.minNum + "）"));
         if (r.roleId != null) rc.addView(detailRow("角色 ID", r.roleId));
         rc.addView(detailRow("scale", String.valueOf(r.scale)));
-        rc.addView(detailRow("height", String.valueOf(r.height)));
         rc.addView(Ui.vspace(this, 10));
         LinearLayout actions = Ui.row(this);
         LinearLayout shareBtn = Ui.iconBtn(this, R.drawable.ic_share, "分享结果", true, v ->

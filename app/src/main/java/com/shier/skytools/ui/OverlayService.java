@@ -3678,7 +3678,6 @@ public class OverlayService extends Service {
             rc.addView(detailLine("最低", hr.min + "（" + hr.minNum + "）"));
             if (hr.roleId != null) rc.addView(detailLine("角色 ID", hr.roleId));
             rc.addView(detailLine("scale", String.valueOf(hr.scale)));
-            rc.addView(detailLine("height", String.valueOf(hr.height)));
             rc.addView(Ui.vspace(this, 8));
             LinearLayout acts = Ui.row(this);
             acts.addView(Ui.iconBtn(this, R.drawable.ic_share, "分享", true, v ->
