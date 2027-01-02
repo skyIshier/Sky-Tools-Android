@@ -399,7 +399,6 @@ public final class Prefs {
             o.put("t", System.currentTimeMillis());
             o.put("cur", r.current);
             o.put("num", String.valueOf(r.currentNum));
-            if (r.roleId != null) o.put("rid", r.roleId);
             arr.put(o);
             while (arr.length() > 50) arr.remove(0);
             sp(c).edit().putString("height_records", arr.toString()).apply();

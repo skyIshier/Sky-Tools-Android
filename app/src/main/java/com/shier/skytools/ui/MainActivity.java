@@ -1015,7 +1015,6 @@ public class MainActivity extends Activity {
         rc.addView(Ui.vspace(this, 8));
         rc.addView(detailRow("最高", r.max + "（号数 " + r.maxNum + "）"));
         rc.addView(detailRow("最低", r.min + "（号数 " + r.minNum + "）"));
-        if (r.roleId != null) rc.addView(detailRow("角色 ID", r.roleId));
         rc.addView(detailRow("scale", String.valueOf(r.scale)));
         rc.addView(Ui.vspace(this, 10));
         LinearLayout actions = Ui.row(this);
@@ -1049,11 +1048,10 @@ public class MainActivity extends Activity {
                 for (int i = n - 1; i >= 0; i--) {
                     org.json.JSONObject o = arr.optJSONObject(i);
                     if (o == null) continue;
-                    String rid = o.optString("rid", "");
                     LinearLayout row = Ui.row(this);
                     row.setPadding(Ui.dp(this, 10), Ui.dp(this, 7), Ui.dp(this, 10), Ui.dp(this, 7));
                     row.setBackground(Ui.round(this, Ui.withAlpha(Ui.surface2(this), settings.opacity), 10));
-                    row.addView(Ui.tv(this, df.format(new java.util.Date(o.optLong("t"))) + (rid.isEmpty() ? "" : " · " + rid), 12, Ui.ink(this)),
+                    row.addView(Ui.tv(this, df.format(new java.util.Date(o.optLong("t"))), 12, Ui.ink(this)),
                             new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1));
                     row.addView(Ui.tv(this, o.optString("cur") + "（" + o.optString("num") + "）", 12, Ui.blue(this), Typeface.BOLD));
                     box.addView(row);
@@ -1186,7 +1184,7 @@ public class MainActivity extends Activity {
             heightResult = r;
             Prefs.saveLastHeight(this, r.current + "|" + r.max + "|" + r.min + "|" + r.roleId + "|" + r.scale + "|" + r.height);
             Prefs.recordHeight(this, r);
-            heightStatus = "识别成功" + (r.roleId != null ? " · 角色 ID " + r.roleId : "");
+            heightStatus = "识别成功";
         } catch (Exception e) { heightStatus = "解析失败：" + e.getMessage(); }
     }
 

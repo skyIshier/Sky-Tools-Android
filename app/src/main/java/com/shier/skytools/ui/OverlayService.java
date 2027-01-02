@@ -3676,7 +3676,6 @@ public class OverlayService extends Service {
             rc.addView(Ui.vspace(this, 6));
             rc.addView(detailLine("最高", hr.max + "（" + hr.maxNum + "）"));
             rc.addView(detailLine("最低", hr.min + "（" + hr.minNum + "）"));
-            if (hr.roleId != null) rc.addView(detailLine("角色 ID", hr.roleId));
             rc.addView(detailLine("scale", String.valueOf(hr.scale)));
             rc.addView(Ui.vspace(this, 8));
             LinearLayout acts = Ui.row(this);
@@ -3758,7 +3757,7 @@ public class OverlayService extends Service {
                         heightResult = r;
                         Prefs.saveLastHeight(this, r.current + "|" + r.max + "|" + r.min + "|" + r.roleId + "|" + r.scale + "|" + r.height);
                         Prefs.recordHeight(this, r);
-                        heightStatusText = "识别成功" + (r.roleId != null ? " · 角色 ID " + r.roleId : "");
+                        heightStatusText = "识别成功";
                         rMini = r;
                     } catch (Exception e) { fail = "解析失败：" + e.getMessage(); }
                 }
@@ -4461,7 +4460,7 @@ public class OverlayService extends Service {
                 LinearLayout.LayoutParams.MATCH_PARENT, Ui.dp(this, 1)));
         col.addView(Ui.vspace(this, 8));
         col.addView(Ui.tv(this, r.current, 24, Ui.blue(this), Typeface.BOLD));
-        col.addView(Ui.tv(this, "号数 " + r.currentNum + (r.roleId == null ? "" : " · 角色 " + r.roleId), 10, Ui.ink2(this)));
+        col.addView(Ui.tv(this, "号数 " + r.currentNum, 10, Ui.ink2(this)));
         col.addView(Ui.vspace(this, 6));
         col.addView(miniLine("最高", r.max + "（" + r.maxNum + "）"));
         col.addView(miniLine("最低", r.min + "（" + r.minNum + "）"));
@@ -4604,7 +4603,7 @@ public class OverlayService extends Service {
                 heightResult = r;
                 Prefs.saveLastHeight(this, r.current + "|" + r.max + "|" + r.min + "|" + r.roleId + "|" + r.scale + "|" + r.height);
                 Prefs.recordHeight(this, r);
-                heightStatusText = "识别成功" + (r.roleId != null ? " · 角色 ID " + r.roleId : "");
+                heightStatusText = "识别成功";
             } catch (Exception e) { heightStatusText = "解析失败：" + e.getMessage(); }
             refreshContent();
         });
@@ -5212,11 +5211,10 @@ public class OverlayService extends Service {
                 for (int i = n - 1; i >= 0; i--) {
                     org.json.JSONObject o = arr.optJSONObject(i);
                     if (o == null) continue;
-                    String rid = o.optString("rid", "");
                     LinearLayout row = Ui.row(this);
                     row.setPadding(Ui.dp(this, 8), Ui.dp(this, 5), Ui.dp(this, 8), Ui.dp(this, 5));
                     row.setBackground(Ui.round(this, Ui.withAlpha(Ui.surface2(this), settings.opacity), 8));
-                    row.addView(Ui.tv(this, df.format(new java.util.Date(o.optLong("t"))) + (rid.isEmpty() ? "" : " · " + rid), 10, Ui.ink(this)),
+                    row.addView(Ui.tv(this, df.format(new java.util.Date(o.optLong("t"))), 10, Ui.ink(this)),
                             new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1));
                     row.addView(Ui.tv(this, o.optString("cur") + "（" + o.optString("num") + "）", 10, Ui.blue(this), Typeface.BOLD));
                     box.addView(row);
